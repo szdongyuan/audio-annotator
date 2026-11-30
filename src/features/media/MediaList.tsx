@@ -10,6 +10,7 @@ import { Menu } from '../../components/menu/Menu';
 import type { MenuItem } from '../../components/menu/menuModel';
 import { folderRemoval, organizationIndex, type OrganizationController, type OrganizationDraft } from './organization';
 import { MediaDialog } from './MediaDialog';
+import { WavExportDialog, type WavExportDraft } from './WavExportDialog';
 import { useMediaNavigation } from './useMediaNavigation';
 import { useListDisplay } from './listDisplay';
 import { PurgeDialog } from './PurgeDialog';
@@ -41,9 +42,12 @@ function FolderEdit({ controller: c, recycled, draft, trigger, resolveReturnFocu
     return <MediaDialog title={title} returnFocus={trigger} resolveReturnFocus={resolveReturnFocus} busy={c.pending} onClose={onClose}><header><h2>{title}</h2></header><div className="source-import-body">{naming && <label>文件夹名称<input aria-label="文件夹名称" maxLength={128} value={operation.name} onChange={e => setOperation({ ...operation, name: e.target.value })}/></label>}{!naming && !removing && <label>目标文件夹<select aria-label="移动目标文件夹" value={target ?? ''} onChange={e => setOperation(operation.type === 'moveFolder' ? { ...operation, parentId: e.target.value || null } : operation.type === 'moveMedia' ? { ...operation, folderId: e.target.value || null } : operation)}><option value="">全部音频</option>{[...index.paths].filter(([id]) => !excluded.has(id)).map(([id, path]) => <option key={id} value={id}>{path}</option>)}</select></label>}{removal && <><p>将删除此目录及其子目录，共 {removal.folderCount} 个文件夹。只移除目录记录，不会删除音频文件、原始文件名或标注数据。</p>{removal.trashed > 0 && <p>{removal.trashed} 个已在共享回收站的音频将保留在回收站，目录归属移至「{removal.parentPath}」，恢复后将在该目录显示。</p>}{removal.reason && <p role="alert">{removal.reason}{removal.blocked > 0 && recycled !== null ? `：${removal.blocked} 个未进入共享回收站的音频（包括隐藏或未加载的音频）。` : '，请刷新后核对。'}</p>}</>}{c.error && <p role="alert">{c.error.message}{c.error.code === 'RevisionConflict' ? ' · 已刷新目录，保留输入，请核对后重试。' : ''}</p>}</div><footer className="dialog-actions"><button className="button" disabled={c.pending} onClick={onClose}>取消</button><button className="button button-accent" disabled={c.pending || (naming && !operation.name.trim()) || !!removal && !removal.allowed} onClick={() => { draft.operation = operation; void c.submit(draft).then(ok => { if (ok)
         onClose(); }); }}>{c.error?.code === 'RevisionConflict' ? '核对并重试' : '确认'}</button></footer></MediaDialog>;
 }
-function MediaListBody({ projectId, actorId = null, recycle, authors = [], onHideBatch, organization: c, hiddenMediaIds = [], onHide, onRestore, categories = [], catalogLocked = false, navigationExcludedId = null, navigationScope = null, media, annotations, statuses, selectedId, disabled, navigationDisabled = disabled, onSelect, onImport, onRelink }: {
+function MediaListBody({ projectId, runtimeNonce, projectOwner, readOnlyProject = false, actorId = null, recycle, authors = [], onHideBatch, organization: c, hiddenMediaIds = [], onHide, onRestore, categories = [], catalogLocked = false, navigationExcludedId = null, navigationScope = null, media, annotations, statuses, selectedId, disabled, navigationDisabled = disabled, onSelect, onImport, onRelink }: {
     renderAuthority?: object;
     projectId?: string;
+    runtimeNonce?: string;
+    projectOwner?: object | null;
+    readOnlyProject?: boolean;
     actorId?: string | null;
     recycle?: RecycleController | null;
     authors?: AuthorSnapshot[];
@@ -174,7 +178,17 @@ function MediaListBody({ projectId, actorId = null, recycle, authors = [], onHid
                 }
             }
     const filteredIds:string[]=[];const visitFiltered=(folder:string|null)=>{for(const child of index.children.get(folder)??[])visitFiltered(child);for(const m of mediaByFolder.get(folder)??[])filteredIds.push(m.id);};visitFiltered(null);
-    const batch=useMediaBatch(JSON.stringify([c?.runtimeNonce,actorId,search,scopeFolder,listView,classification,tag,flat ? false : wholeProject]),filteredIds,disabled,onHideBatch,recycle);
+    const canExport = !!projectId && !navigationDisabled && listView !== 'trash';
+    const batch=useMediaBatch(JSON.stringify([projectId,runtimeNonce ?? c?.runtimeNonce,actorId,search,scopeFolder,listView,classification,tag,flat ? false : wholeProject]),filteredIds,disabled,onHideBatch,recycle,canExport && readOnlyProject);
+    const [wavDraft, setWavDraft] = useState<WavExportDraft | null>(null);
+    useEffect(() => setWavDraft(null), [projectId, runtimeNonce, projectOwner, canExport]);
+    const activeWavDraft = canExport && wavDraft?.binding.projectId === projectId
+        && wavDraft?.binding.runtimeNonce === runtimeNonce && wavDraft?.owner === projectOwner ? wavDraft : null;
+    const beginWavExport = (ids: string[], trigger: HTMLElement | null) => {
+        if (projectId && canExport && ids.length) {
+            setWavDraft({ binding: { projectId, runtimeNonce }, mediaIds: [...new Set(ids)], owner: projectOwner, trigger });
+        }
+    };
     const batchEntry = useRef<{ owner: OrganizationController; folder: string | null; mediaId: string } | null>(null);
     useEffect(() => {
         const entry = batchEntry.current;
@@ -183,7 +197,7 @@ function MediaListBody({ projectId, actorId = null, recycle, authors = [], onHid
         if (entry.owner === c && entry.folder === selectedFolder) batch.selectOne(entry.mediaId);
     }, [c, selectedFolder]);
     const selectForBatch = (mediaId: string, event?: React.MouseEvent<HTMLElement>) => {
-        if (batch.busy) return;
+        if (batch.selectionBusy) return;
         const folder = index.mediaFolder.get(mediaId) ?? null;
         if (c && !inScope(folder)) {
             // Apply the explicit row selection after the new folder's batch scope resets.
@@ -265,10 +279,17 @@ function MediaListBody({ projectId, actorId = null, recycle, authors = [], onHid
     };
     const items: MenuItem[] = menu?.media ? [
         { id: 'copy-name', label: '复制文件名', disabled: !menuTargetExists, action: () => { const target = currentMedia(); if (!target) return; const filename = c?.snapshot?.media.find(m => m.mediaId === target.id)?.originalFilename ?? target.displayName.split(/[\\/]/).at(-1) ?? target.displayName; void Promise.resolve().then(() => navigator.clipboard.writeText(filename)).then(() => { if (latestMedia.current.media.some(m => m.id === target.id)) setCopyMessage({ text: `已复制：${filename}`, failed: false }); }).catch(() => { if (latestMedia.current.media.some(m => m.id === target.id)) setCopyMessage({ text: `复制失败，请手动复制：${filename}`, failed: true }); }); } },
+        ...(canExport ? [{
+            id: 'export-wav', label: '导出 WAV…', disabled: !menuTargetExists,
+            action: (trigger?: HTMLElement | null) => {
+                const target = currentMedia();
+                if (target) beginWavExport(batch.selected.has(target.id) ? [...batch.selected] : [target.id], trigger ?? null);
+            },
+        }] : []),
         { id: 'move-media', label: '移动到文件夹…', disabled: !canEdit || !menuTargetExists, action: trigger => { const target = currentMedia(); if (target) begin({ type: 'moveMedia', mediaId: target.id, folderId: c?.snapshot?.media.find(m => m.mediaId === target.id)?.folderId ?? null }, trigger); } },
         ...(onHide && listView === 'normal' ? [{ id: 'hide', label: '从我的列表隐藏', disabled: disabled || !menuTargetExists, action: () => { const target = currentMedia(); if (target) onHide(target.id); } }] : []),
         ...(onRestore && listView==='hidden' ? [{id:'unhide',label:'取消隐藏',disabled,action:()=>{const target=currentMedia();if(target)onRestore(target.id);}}] : []),
-        {id:'batch',label:'选择多个音频',disabled,action:()=>{const target=currentMedia();if(target)selectForBatch(target.id);}},
+        {id:'batch',label:'选择多个音频',disabled:batch.selectionBusy,action:()=>{const target=currentMedia();if(target)selectForBatch(target.id);}},
         {id:'trash',label:listView==='trash'?'从回收站恢复':'移入共享回收站…',disabled:purgeBusy||!recycle?.writable||!recycle.snapshot,action:()=>{const target=currentMedia();if(target)batch.requestTrash(listView!=='trash',[target.id]);}},
         ...(listView === 'trash' ? [{ id: 'purge', label: '永久删除…', disabled: purgeBusy || unresolvedCommit || !recycle?.writable || !menuTargetExists, action: (trigger?: HTMLElement | null) => { const target = currentMedia(); if (target) requestPurge({ kind: 'selected', mediaIds: [target.id] }, trigger); } }] : []),
         { id: 'relink', label: '重新关联…', disabled: disabled || !menuTargetExists, action: () => { const target = currentMedia(); if (target) onRelink(target); } }
@@ -285,7 +306,7 @@ function MediaListBody({ projectId, actorId = null, recycle, authors = [], onHid
       select:(event,id)=>{const r=row.current;if(event.ctrlKey||event.metaKey||event.shiftKey||r.listView!=='normal')r.selectForBatch(id,event);else r.onSelect(id);},
       pick:(event,id)=>row.current.batch.pick(id,event),
     }),[]);
-    const card=(m:MediaDescriptor)=>{const status=statusMap.get(m.id)??'unverified';const title = `${m.displayName}\n${m.channelCount} 通道 · ${(m.frameCount / m.sampleRate).toFixed(3)} 秒 · ${m.sampleRate / 1000} kHz\n${m.categoryIds.map(id => categoryMap.get(id)).filter(Boolean).join(' · ') || '未分类'} · ${annotationCounts.get(m.id) ?? 0} 个标注\n${statusLabel[status]}\n${JSON.stringify(m.sourceRef)}`;return <MediaRow key={m.id} id={m.id} name={m.displayName} title={title} status={status} selected={selectedId===m.id} batchSelected={batch.selected.has(m.id)} batchMode={batch.mode} batchBusy={batch.busy} actions={rowActions}/>;};
+    const card=(m:MediaDescriptor)=>{const status=statusMap.get(m.id)??'unverified';const title = `${m.displayName}\n${m.channelCount} 通道 · ${(m.frameCount / m.sampleRate).toFixed(3)} 秒 · ${m.sampleRate / 1000} kHz\n${m.categoryIds.map(id => categoryMap.get(id)).filter(Boolean).join(' · ') || '未分类'} · ${annotationCounts.get(m.id) ?? 0} 个标注\n${statusLabel[status]}\n${JSON.stringify(m.sourceRef)}`;return <MediaRow key={m.id} id={m.id} name={m.displayName} title={title} status={status} selected={selectedId===m.id} batchSelected={batch.selected.has(m.id)} batchMode={batch.mode} batchBusy={batch.selectionBusy} actions={rowActions}/>;};
     const renderFolder = (id: string): React.ReactNode => { if (query && !matched.has(id))
         return null; const folder = index.folders.get(id)!, open = query ? matched.has(id) : expanded.has(id); return <div className="media-folder" key={id}><div className={`media-folder-row ${selectedFolder === id ? 'is-selected' : ''}`}>{batch.mode&&<TriCheckbox ids={folderIds(id)} selected={batch.selected} onToggle={batch.toggle} label={`选择文件夹 · ${folder.name}`}/>}<button className="icon-button media-folder-disclosure" aria-label={`${open ? '折叠' : '展开'}文件夹 · ${folder.name}`} aria-expanded={open} onClick={() => setExpanded(old => { const next = new Set(old); if (next.has(id))
         next.delete(id);
@@ -313,7 +334,10 @@ function MediaListBody({ projectId, actorId = null, recycle, authors = [], onHid
  {c?.error && !edit && <div className="media-filters" role="alert">{c.error.message}<button className="button button-quiet" onClick={() => void c.refresh()}>刷新目录</button></div>}
  <div className="media-items">{!flat && c && <div className="media-folder-row"><button className="media-folder-select" aria-pressed={!selectedFolder} onClick={() => { c.select(null); setDisplay(old => ({ ...old, scope: null })); }} onContextMenu={e => openMenu(e, { folderId: null })}>全部音频<span className="count">{viewCounts.get(null) ?? 0}</span></button><button ref={rootMenu} className="icon-button" aria-label="根目录操作" onClick={e => openMenu(e, { folderId: null })}><MoreHorizontal size={14}/></button></div>}{flat ? filteredIds.map(id => card(mediaMap.get(id)!)) : <>{(index.children.get(null) ?? []).map(id => renderFolder(id))}{(displayedMediaByFolder.get(null) ?? []).map(card)}</>}{!media.length && !index.folders.size && <div className="sidebar-empty"><FileAudio2 size={30}/><p>还没有音频文件</p></div>}{query && !mediaByFolder.size && !matched.size && <div className="sidebar-empty">没有匹配的音频</div>}</div>
  {listView === 'trash' && <div className="media-batch-actions"><button disabled={purgeBusy || unresolvedCommit || !recycle?.writable || !recycle.snapshot || !trash.size} onClick={() => requestPurge({ kind: 'all' })}>清空回收站…</button>{cleanupOperationIds.map((operationId, i) => <button key={operationId} disabled={purgeBusy} aria-label={`查看待清理操作 ${i + 1}`} onClick={e => { if (!recycle) return; if (purge?.operationId === operationId && purge.committed || purge?.viewOperation(operationId)) setPurgeDialog({ owner: recycle, trigger: e.currentTarget, all: false }); }}>查看待清理操作 {i + 1}</button>)}</div>}
- <BatchActions batch={batch} view={listView} canHide={!!onHideBatch} canTrash={!!recycle?.writable&&!!recycle.snapshot} onPurge={ids => requestPurge({ kind: 'selected', mediaIds: ids })} canPurge={!!recycle?.writable && !purgeBusy && !unresolvedCommit}/>{recycle&&<BatchConfirmation batch={batch} recycle={recycle} annotations={annotations} authors={authors}/>}
+ <BatchActions batch={batch} view={listView} onExport={canExport ? beginWavExport : undefined} canHide={!!onHideBatch} canTrash={!!recycle?.writable&&!!recycle.snapshot} onPurge={ids => requestPurge({ kind: 'selected', mediaIds: ids })} canPurge={!!recycle?.writable && !purgeBusy && !unresolvedCommit}/>{recycle&&<BatchConfirmation batch={batch} recycle={recycle} annotations={annotations} authors={authors}/>}
+ {activeWavDraft && <WavExportDialog draft={activeWavDraft} layoutRevision={c?.snapshot?.layoutRevision}
+     resolveReturnFocus={previous => previous?.isConnected && previous.tabIndex >= 0 ? previous : searchInput.current}
+     onClose={() => setWavDraft(null)}/>}
  {activePurge && <PurgeDialog controller={activePurge.owner.purge} all={activePurge.all} trigger={activePurge.trigger} resolveReturnFocus={previous => {
      if (currentRecycle.current !== activePurge.owner || currentOrganization.current !== c) return null;
      return previous?.isConnected ? previous : rootMenu.current ?? searchInput.current;

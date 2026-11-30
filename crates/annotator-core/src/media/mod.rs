@@ -6,3 +6,4 @@ mod mp3_framing;
 pub mod pcm_cache;
 pub mod registry;
 mod wave_layout;
+pub use wave_layout::is_riff_wave;

@@ -73,6 +73,10 @@ impl ProjectSession {
             history: History::default(),
         })
     }
+    pub(super) fn document(&self) -> &ProjectDocument {
+        &self.document
+    }
+
     pub fn snapshot(&self) -> ProjectSnapshot {
         ProjectSnapshot {
             document: self.document.clone(),
