@@ -1,5 +1,5 @@
 import { createContext,useContext,useEffect,useRef,useState } from 'react';
-import { emptyPlayback,playbackClient,validMonitorGain,type PlaybackOptions,type PlaybackStatus,type OutputDevice } from '../../bridge/playback';
+import { emptyPlayback,playbackClient,validMonitorGain,type PlaybackOptions,type PlaybackRate,type PlaybackStatus,type OutputDevice } from '../../bridge/playback';
 import type { ProjectDocument,Region,PlaybackMix,AppError } from '../../bridge/types';
 import { normalizeError } from '../../bridge/client';
 import type { ActiveProject } from '../project/useProjectLifecycle';
@@ -15,11 +15,15 @@ export function actualSource(mode:PlaybackOptions['mode'],source:PlaybackOptions
 export function playbackShortcut(e:{key:string;target:EventTarget|null;ctrlKey?:boolean;metaKey?:boolean;altKey?:boolean}){return !menuIsOpen()&&e.key===' '&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!(e.target instanceof Element&&(e.target.closest('input,textarea,select,[role="dialog"],[role="alertdialog"],[contenteditable]:not([contenteditable="false"])') || e.target.closest('button') && !e.target.closest('button.media-select[data-media-id]')));}
 type MonitorState={monitorGainDb:number;mediaMonitorGainDb:Record<string,number|null>};
 type PlaybackApi=Omit<typeof playbackClient,'monitorGain'> & Partial<Pick<typeof playbackClient,'monitorGain'>>;
+type PlaybackScope=ReturnType<typeof resolveIntent>;
+type RateConfiguration={intent:PlaybackIntent;scope:PlaybackScope;seconds:number|null;play:boolean;explicitPlay:boolean;cueSetsNextStart:boolean;failed:boolean};
 const liveStream=(status:PlaybackStatus)=>['buffering','playing','paused'].includes(status.state);
 export function usePlayback(active:ActiveProject|null,selectedMediaId:string|null,selection:Region|undefined,injectedApi:PlaybackApi=playbackClient){
  const local=useLocalSettings(),localRef=useRef(local);localRef.current=local;
  const api=active?.commands?.playback??injectedApi;
  const [sourceId,setSourceId]=useState(selectedMediaId),[options,setOptions]=useState<PlaybackOptions>({mode:'processed',selectionSource:'processed',bypass:false,looping:false,volume:.75,deviceId:null});
+ const [sessionRate,setSessionRate]=useState<{owner:ActiveProject|null;rate:PlaybackRate}>({owner:active,rate:'normal'});
+ const rate=sessionRate.owner===active?sessionRate.rate:'normal';
  const [status,setControlStatus]=useState<PlaybackStatus>(emptyPlayback),[devices,setDevices]=useState<OutputDevice[]>([]),[error,setError]=useState<AppError|null>(null);
  const [statusStore]=useState(()=>new PlaybackStatusStore());
  const setStatus=(next:PlaybackStatus|((before:PlaybackStatus)=>PlaybackStatus))=>{const before=statusStore.getSnapshot(),value=typeof next==='function'?next(before):next;statusStore.publish(value);if(!samePlaybackControl(before,value))setControlStatus(value);};
@@ -33,20 +37,37 @@ export function usePlayback(active:ActiveProject|null,selectedMediaId:string|nul
  const intent=useRef<PlaybackIntent>({kind:'automatic'}),resumable=useRef(false);
  const cueDeactivation=useRef(false);
  const acceptedGeneration=useRef(0);
- const pendingIntent=useRef<{serial:number;event:PlaybackStatus|null}|null>(null);
- const pendingSeek=useRef<{serial:number;owner:ActiveProject;mediaId:string;seconds:number}|null>(null);
+ const pendingIntent=useRef<{serial:number;event:PlaybackStatus|null;explicitPlay?:{owner:ActiveProject;mediaId:string}}|null>(null);
+ const pendingSeek=useRef<{serial:number;owner:ActiveProject;mediaId:string;seconds:number;fromPause:boolean}|null>(null);
+ const configuredPlayback=useRef<{owner:ActiveProject;intent:PlaybackIntent;scope:PlaybackScope}|null>(null);
+ const rateConfiguration=useRef<RateConfiguration|null>(null);
  const configuredKey=useRef('');
- const desired=useRef(false),activated=useRef(false),sequence=useRef(0),tail=useRef<Promise<unknown>>(Promise.resolve()),current=useRef({active,sourceId,selection,options,workspaceSource});current.current={active,sourceId,selection,options,workspaceSource};
+ const desired=useRef(false),activated=useRef(false),sequence=useRef(0),tail=useRef<Promise<unknown>>(Promise.resolve()),current=useRef({active,sourceId,selection,options,workspaceSource,rate});current.current={active,sourceId,selection,options,workspaceSource,rate};
  useEffect(()=>active?.lifecycle.registerBackgroundGuard(()=>!desired.current&&!activated.current&&!resumable.current&&!pendingIntent.current&&!liveStream(statusRef.current)),[active]);
  const resolved=()=>{const n=current.current;return resolveIntent(intent.current,n.sourceId,n.selection,n.workspaceSource);};
- const configurationKey=()=>{const n=current.current;return JSON.stringify([audioSignature(n.active?.store.snapshot.document,resolved().mediaId),n.options,resolved()]);};
- const clearIntent=()=>{intent.current={kind:'automatic'};resumable.current=false;activated.current=false;configuredKey.current='';pendingSeek.current=null;};
+ const configurationKey=(scope=resolved())=>{const n=current.current;return JSON.stringify([audioSignature(n.active?.store.snapshot.document,scope.mediaId),n.options,n.rate,scope]);};
+ const clearIntent=()=>{intent.current={kind:'automatic'};resumable.current=false;activated.current=false;configuredKey.current='';configuredPlayback.current=null;pendingSeek.current=null;rateConfiguration.current=null;};
  const setDesired=(value:boolean)=>{desired.current=value;setPlaying(value);};
+ const pendingPosition=(owner:ActiveProject,mediaId:string|null,includePausedSeek=false)=>{
+   const seek=pendingSeek.current;
+   if(seek?.serial!==sequence.current||seek.owner!==owner||seek.mediaId!==mediaId)return undefined;
+   // A new arrow seek after Pause keeps its existing presented-position origin.
+   return !seek.fromPause||includePausedSeek?seek.seconds:undefined;
+ };
+ const presentedPosition=(owner:ActiveProject,mediaId:string|null)=>{
+   const stream=statusRef.current;
+   return stream.projectId===owner.store.snapshot.document.projectId&&stream.mediaId===mediaId?stream.positionSeconds:undefined;
+ };
+ const rateChangePending=()=>!!rateConfiguration.current&&!rateConfiguration.current.failed&&(!!pendingIntent.current||statusRef.current.state==='buffering');
  const matchesSource=(s:PlaybackStatus)=>s.generation>=acceptedGeneration.current&&(!s.projectId||s.projectId===current.current.active?.store.snapshot.document.projectId)&&(!s.mediaId||s.mediaId===current.current.sourceId);
  const accept=(s:PlaybackStatus)=>{
    if(!matchesSource(s))return;
    acceptedGeneration.current=s.generation;statusRef.current=s;setStatus(s);
-   if(s.state==='ended'||s.state==='error'){setDesired(false);clearIntent();}
+   if(s.state==='ended'||s.state==='error'){
+     const previous=rateConfiguration.current;
+     setDesired(false);clearIntent();
+     if(s.state==='error'&&previous)rateConfiguration.current={...previous,seconds:s.positionSeconds,failed:true};
+   }
    if(s.error)setError(s.error);
  };
  // Until a command acknowledges its generation, events cannot identify which
@@ -55,6 +76,13 @@ export function usePlayback(active:ActiveProject|null,selectedMediaId:string|nul
    if(!matchesSource(s))return;
    const pending=pendingIntent.current;
    if(pending){if(!pending.event||s.generation>=pending.event.generation)pending.event=s;return;}
+   const failed=rateConfiguration.current;
+   if(failed?.failed&&s.generation===acceptedGeneration.current){
+     // The previous stream can end after rejection. Release its lifecycle
+     // guard while keeping the failed request visible and retryable.
+     if(!liveStream(s)){statusRef.current=s;clearIntent();rateConfiguration.current=failed;}
+     return;
+   }
    accept(s);
  };
  const acknowledge=(serial:number,s:PlaybackStatus,replayProgress:boolean)=>{
@@ -75,25 +103,82 @@ export function usePlayback(active:ActiveProject|null,selectedMediaId:string|nul
    // A rejection does not prove that a previously acknowledged stream stopped.
    // A retained native terminal event does; failed first configure is idle too.
    if(event&&matchesSource(event)){acceptedGeneration.current=event.generation;statusRef.current=event;}
+   const previous=rateConfiguration.current;
    if(!liveStream(statusRef.current))clearIntent();
+   if(previous)rateConfiguration.current={...previous,failed:true};
    const failure=normalizeError(cause);setError(failure);setStatus(s=>({...s,state:'error',error:failure}));
  };
  const refreshDevices=()=>{if(api.available())void api.devices().then(setDevices).catch(e=>setError(normalizeError(e)));};
- const configure=(seekSeconds:number|null=null)=>{
-   const now=current.current,r=resolved();if(now.active!==active||!now.active||!r.mediaId||now.active.store.editingDisabled)return;
+ const configure=(seekSeconds:number|null=null,{rateChange=false,pausing=false,explicitPlay=false,userSeek=false,retryScope}: {rateChange?:boolean;pausing?:boolean;explicitPlay?:boolean;userSeek?:boolean;retryScope?:PlaybackScope}={})=>{
+   const now=current.current;if(now.active!==active||!now.active||now.active.store.editingDisabled)return;
+   const changingRate=rateChange||rateChangePending();
+   const cueSetsNextStart=changingRate&&!desired.current&&!userSeek&&(
+     rateConfiguration.current?.cueSetsNextStart===true||(activated.current&&!resumable.current)
+   );
+   // A cue changes what the next Play starts. Rate-only requests still use the parked stream's scope.
+   const configured=configuredPlayback.current;
+   const parked=cueSetsNextStart&&configured?.owner===now.active&&configured.scope.mediaId===now.sourceId?configured:null;
+   const requestIntent=retryScope?intent.current:parked?.intent??intent.current;
+   const r=retryScope??parked?.scope??resolved();if(!r.mediaId)return;
    const doc=now.active.store.snapshot.document,media=doc.media.find(m=>m.id===r.mediaId);
    if(!media||r.region&&!validRegion(doc,r.region))return;
+   const pendingPlay=pendingIntent.current?.explicitPlay;
+   const isExplicitPlay=desired.current&&(explicitPlay||(pendingPlay?.owner===now.active&&pendingPlay.mediaId===r.mediaId));
+   const pending=pendingPosition(now.active,r.mediaId,true);
+   const carriesPausedSeek=seekSeconds===null&&pending!==undefined&&pendingSeek.current?.fromPause===true;
+   if(changingRate||carriesPausedSeek)seekSeconds=seekSeconds??pending??null;
+   if(changingRate){
+     rateConfiguration.current={intent:requestIntent,scope:r,seconds:seekSeconds,play:desired.current,explicitPlay:isExplicitPlay,cueSetsNextStart,failed:false};
+   }else rateConfiguration.current=null;
    if(now.sourceId!==r.mediaId){current.current={...now,sourceId:r.mediaId};setSourceId(r.mediaId);}
-   const serial=++sequence.current;pendingIntent.current={serial,event:null};activated.current=true;resumable.current=true;setError(null);
-   pendingSeek.current=seekSeconds===null?null:{serial,owner:now.active,mediaId:r.mediaId,seconds:seekSeconds};
-   configuredKey.current=configurationKey();
-   const request={projectId:doc.projectId,mediaId:r.mediaId,mode:r.region?{mode:'selection' as const,region:r.region,selectionSource:r.source}:{mode:r.source},bypass:false,looping:now.options.looping,volume:now.options.volume,deviceId:now.options.deviceId,seekSeconds,play:desired.current,monitorGainDb:effectiveMonitor(r.mediaId)};
+   const serial=++sequence.current;
+   pendingIntent.current={serial,event:null,explicitPlay:isExplicitPlay?{owner:now.active,mediaId:r.mediaId}:undefined};
+   activated.current=true;resumable.current=!cueSetsNextStart;setError(null);
+   pendingSeek.current=seekSeconds===null?null:{serial,owner:now.active,mediaId:r.mediaId,seconds:seekSeconds,fromPause:pausing||(carriesPausedSeek&&!desired.current)};
+   configuredKey.current=configurationKey(r);
+   const preserveEnd=changingRate&&seekSeconds===null&&!isExplicitPlay;
+   const request={projectId:doc.projectId,mediaId:r.mediaId,mode:r.region?{mode:'selection' as const,region:r.region,selectionSource:r.source}:{mode:r.source},bypass:false,looping:now.options.looping,volume:now.options.volume,deviceId:now.options.deviceId,rate:now.rate,seekSeconds,play:desired.current,monitorGainDb:effectiveMonitor(r.mediaId),...(preserveEnd?{preserveEnd}: {})};
    const owner=now.active,capturedApi=api;
-   tail.current=tail.current.catch(()=>{}).then(async()=>{if(serial!==sequence.current||current.current.active!==owner)return;const result=await capturedApi.configure({...request,monitorGainDb:effectiveMonitor(request.mediaId)});if(current.current.active===owner)acknowledge(serial,result,true);}).catch(e=>{if(current.current.active===owner)rejectIntent(serial,e);});
+   tail.current=tail.current.catch(()=>{}).then(async()=>{
+     if(serial!==sequence.current||current.current.active!==owner)return;
+     const result=await capturedApi.configure({...request,monitorGainDb:effectiveMonitor(request.mediaId)});
+     if(serial!==sequence.current||current.current.active!==owner)return;
+     if(!result.error&&result.rate!==request.rate){
+       if(matchesSource(result)){acceptedGeneration.current=result.generation;statusRef.current=result;}
+       rateConfiguration.current??={intent:requestIntent,scope:r,seconds:request.seekSeconds??result.positionSeconds,play:request.play,explicitPlay:isExplicitPlay,cueSetsNextStart,failed:false};
+       rejectIntent(serial,{code:'DeviceFailed',message:'原生播放未应用所选倍速',retryable:true} satisfies AppError);
+       return;
+     }
+     if(!result.error&&result.projectId===request.projectId&&result.mediaId===request.mediaId&&matchesSource(result)){
+       configuredPlayback.current={owner,intent:requestIntent,scope:r};
+     }
+     acknowledge(serial,result,true);
+   }).catch(e=>{if(current.current.active===owner)rejectIntent(serial,e);});
  };
- const control=(action:'pause'|'stop'|'reset')=>{const capturedApi=api,owner=active;if(current.current.active!==owner)return;setDesired(false);pendingSeek.current=null;const serial=++sequence.current;pendingIntent.current={serial,event:null};if(action!=='pause')clearIntent();tail.current=tail.current.catch(()=>{}).then(async()=>{if(current.current.active!==owner)return;const result=await capturedApi.control(action);if(current.current.active===owner)acknowledge(serial,result,false);}).catch(e=>{if(current.current.active===owner)rejectIntent(serial,e);});return tail.current;};
+ const control=(action:'pause'|'stop'|'reset')=>{
+   const capturedApi=api,owner=active;
+   if(current.current.active!==owner)return;
+   setDesired(false);pendingSeek.current=null;rateConfiguration.current=null;
+   const serial=++sequence.current;pendingIntent.current={serial,event:null};
+   if(action!=='pause')clearIntent();
+   tail.current=tail.current.catch(()=>{}).then(async()=>{
+     if(current.current.active!==owner)return;
+     const result=await capturedApi.control(action);
+     if(current.current.active!==owner)return;
+     // A new cue can cancel the separate seek while the native Pause still applies.
+     if(action==='pause'&&serial!==sequence.current&&!pendingIntent.current&&!desired.current)accept(result);
+     else acknowledge(serial,result,false);
+   }).catch(e=>{if(current.current.active===owner)rejectIntent(serial,e);});
+   return tail.current;
+ };
+ const setRate=(next:PlaybackRate)=>{
+   const now=current.current;
+   if(now.active!==active||!active||active.store.editingDisabled||next===now.rate||!active.store.snapshot.document.media.some(m=>m.id===now.sourceId))return;
+   now.rate=next;setSessionRate({owner:active,rate:next});
+   if(activated.current)configure(null,{rateChange:true});
+ };
  const selectSource=(id:string|null)=>{if(current.current.active!==active||id===current.current.sourceId)return;control('reset');current.current={...current.current,sourceId:id};setSourceId(id);statusRef.current=emptyPlayback;setStatus(emptyPlayback);};
- const startIntent=(next:PlaybackIntent)=>{if(current.current.active!==active)return;if(activated.current)control('stop');intent.current=next;setDesired(true);configure(resolved().start);};
+ const startIntent=(next:PlaybackIntent)=>{if(current.current.active!==active)return;if(activated.current)control('stop');intent.current=next;setDesired(true);configure(resolved().start,{explicitPlay:true});};
  const playSelection=(region:Region,sourceOverride?:WorkspaceSoundVersion)=>{
    const owner=current.current.active;if(!owner||owner.store.editingDisabled||!validRegion(owner.store.snapshot.document,region))return;
    startIntent({kind:'explicit-selection',region:{...region},sourceOverride});
@@ -101,27 +186,52 @@ export function usePlayback(active:ActiveProject|null,selectedMediaId:string|nul
  const playFile=()=>{const id=current.current.sourceId;if(id)startIntent({kind:'explicit-file',mediaId:id});};
  const validCue=(owner:ActiveProject,id:string,seconds:number)=>{const m=owner.store.snapshot.document.media.find(m=>m.id===id);return owner===current.current.active&&!owner.store.editingDisabled&&!!m&&Number.isFinite(seconds)&&seconds>=0&&seconds*m.sampleRate<m.frameCount;};
  const playFrom=(owner:ActiveProject,id:string,seconds:number)=>{if(validCue(owner,id,seconds))startIntent({kind:'explicit-cue',mediaId:id,seconds});};
- const setCue=(owner:ActiveProject,id:string,seconds:number)=>{if(owner===current.current.active&&!owner.store.editingDisabled&&owner.store.snapshot.document.media.some(m=>m.id===id)&&Number.isFinite(seconds)&&seconds>=0){setCues(c=>({...c,[id]:seconds}));resumable.current=false;if(desired.current&&current.current.selection)cueDeactivation.current=true;if(!desired.current){intent.current={kind:'automatic'};if(pendingSeek.current){pendingSeek.current=null;++sequence.current;pendingIntent.current=null;}}}};
+ const setCue=(owner:ActiveProject,id:string,seconds:number)=>{
+   if(owner!==current.current.active||owner.store.editingDisabled||!owner.store.snapshot.document.media.some(m=>m.id===id)||!Number.isFinite(seconds)||seconds<0)return;
+   setCues(c=>({...c,[id]:seconds}));resumable.current=false;
+   if(desired.current){
+     if(current.current.selection)cueDeactivation.current=true;
+     return;
+   }
+   const rateRequest=rateConfiguration.current;
+   if(rateRequest&&!rateRequest.play){
+     rateRequest.cueSetsNextStart=true;
+     if(rateRequest.failed&&rateRequest.seconds!==null){
+       rateRequest.seconds=null;
+       const parked=configuredPlayback.current;
+       if(parked?.owner===owner&&parked.scope.mediaId===current.current.sourceId&&parked.scope.mediaId===rateRequest.scope.mediaId){
+         rateRequest.intent=parked.intent;
+         rateRequest.scope=parked.scope;
+       }
+     }
+   }
+   if(pendingSeek.current){
+     pendingSeek.current=null;
+     // Drop the old seek while still applying the selected rate to the paused stream.
+     if(rateChangePending())configure(null,{rateChange:true});
+     else{++sequence.current;pendingIntent.current=null;}
+   }
+   intent.current={kind:'automatic'};
+ };
  const seekShortcut=(event:SeekKeyEvent):boolean=>{
    const delta=seekKeyDelta(event),now=current.current;
    if(delta===null||now.active!==active||!active||active.store.editingDisabled)return false;
    const r=resolved(),document=active.store.snapshot.document,source=document.media.find(m=>m.id===r.mediaId);
    if(!source||r.region&&!validRegion(document,r.region))return false;
    const first=r.region?.startSeconds??0,end=r.region?.endSeconds??source.frameCount/source.sampleRate;
-   const pending=pendingSeek.current,stream=statusRef.current;
-   const sameSource=stream.projectId===document.projectId&&stream.mediaId===r.mediaId;
+   const pending=pendingPosition(active,r.mediaId),presented=presentedPosition(active,r.mediaId);
    let position=r.start;
-   if(pending&&pending.serial===sequence.current&&pending.owner===active&&pending.mediaId===r.mediaId)position=pending.seconds;
-   else if((desired.current||resumable.current)&&sameSource)position=stream.positionSeconds;
+   if(pending!==undefined)position=pending;
+   else if((desired.current||resumable.current)&&presented!==undefined)position=presented;
    else if(!r.region){
      if(r.mediaId&&validCue(active,r.mediaId,cues[r.mediaId]))position=cues[r.mediaId];
-     else if(sameSource)position=stream.positionSeconds;
+     else if(presented!==undefined)position=presented;
    }
-   configure(Math.max(first,Math.min(end,position+delta)));
+   configure(Math.max(first,Math.min(end,position+delta)),{userSeek:true});
    return true;
  };
  const restoreCues=(owner:ActiveProject,value:Record<string,number>)=>{if(owner===current.current.active)setCues(validSessionCues(value,owner.store.snapshot.document,owner.collaboration?.hiddenMediaIds));};
- useEffect(()=>{clearIntent();const prefs=active?.collaboration?.preferences;
+ useEffect(()=>{clearIntent();if(sessionRate.owner!==active)setSessionRate({owner:active,rate:'normal'});const prefs=active?.collaboration?.preferences;
  const restoredMonitor={monitorGainDb:prefs?.monitorGainDb??0,mediaMonitorGainDb:{...prefs?.mediaMonitorGainDb}};monitorRef.current=restoredMonitor;setMonitor(restoredMonitor);setMonitorError(null);statusRef.current=emptyPlayback;const source=prefs?.source??'processed';const restored={mode:'processed' as const,selectionSource:'processed' as const,bypass:false,volume:prefs?.volume??.75,deviceId:prefs?.deviceId??null,looping:prefs?.loopEnabled??false};setOptions(restored);current.current.options=restored;setWorkspaceSource(source);current.current.workspaceSource=source;setCues({});setSourceId(selectedMediaId);current.current.sourceId=selectedMediaId;setDesired(false);setStatus(emptyPlayback);setError(null);if(api.available())control('reset');else{++sequence.current;pendingIntent.current=null;}},[active,api]);
  useEffect(()=>{if(selectedMediaId&&(!current.current.sourceId||!active?.store.snapshot.document.media.some(m=>m.id===current.current.sourceId)))selectSource(selectedMediaId);},[selectedMediaId,active?.store.snapshot.document.media]);
  const selectionSignature=JSON.stringify(selection);
@@ -143,7 +253,22 @@ export function usePlayback(active:ActiveProject|null,selectedMediaId:string|nul
  useEffect(()=>{if(!media){if(activated.current)control('reset');return;}if(activated.current&&configuredKey.current!==configurationKey())configure();},[signature,JSON.stringify(options),workspaceSource]);
  // A cue invalidates resumption, but the current stream keeps its explicit
  // range/source until the next start. A normal pause retains both unchanged.
- const toggle=()=>{if(current.current.active!==active||!active||!media||active.store.editingDisabled)return;if(desired.current)control('pause');else{const resume=resumable.current;if(!resume&&activated.current)control('stop');if(!resume)intent.current={kind:'automatic'};const r=resolved();setDesired(true);configure(resume?null:r.region?r.start:(r.mediaId&&validCue(active,r.mediaId,cues[r.mediaId])?cues[r.mediaId]:status.mediaId===r.mediaId&&status.state==='stopped'?status.positionSeconds:r.start));}};
+ const toggle=()=>{
+   if(current.current.active!==active||!active||!media||active.store.editingDisabled)return;
+   if(desired.current){
+     const pending=pendingPosition(active,resolved().mediaId,true);
+     const changingRate=rateChangePending();
+     control('pause');
+     if(pending!==undefined||changingRate)configure(pending??null,{pausing:true,rateChange:changingRate});
+     return;
+   }
+   const resume=resumable.current;
+   if(!resume&&activated.current)control('stop');
+   if(!resume)intent.current={kind:'automatic'};
+   const r=resolved();
+   setDesired(true);
+   configure(resume?null:r.region?r.start:(r.mediaId&&validCue(active,r.mediaId,cues[r.mediaId])?cues[r.mediaId]:status.mediaId===r.mediaId&&status.state==='stopped'?status.positionSeconds:r.start),{explicitPlay:true});
+ };
  useEffect(()=>{const handler=(e:KeyboardEvent)=>{if(e.defaultPrevented||!active||active.store.editingDisabled||!media)return;if(playbackShortcut(e)){e.preventDefault();toggle();return;}if(seekShortcut(e))e.preventDefault();};window.addEventListener('keydown',handler);return()=>window.removeEventListener('keydown',handler);});
  const persistOptions=()=>{const n=current.current;if(n.active?.store.editingDisabled)return;n.active?.preferences?.update({volume:n.options.volume,deviceId:n.options.deviceId,loopEnabled:n.options.looping,source:n.workspaceSource,...monitorRef.current});};
  // Realtime requests share the command tail. Read the latest desired gain only
@@ -194,7 +319,17 @@ export function usePlayback(active:ActiveProject|null,selectedMediaId:string|nul
    }).catch(e=>owner.store.setError(normalizeError(e)));
  };
  const visibleMonitor=local?.value.playback.monitorGainDb!==undefined?{monitorGainDb:local.value.playback.monitorGainDb,mediaMonitorGainDb:Object.fromEntries((doc?.media??[]).map(m=>[m.id,local.override(doc!.projectId,m.id).monitorGainDb??null]))}:monitor;
- return{playing,active,monitor:visibleMonitor,monitorError,effectiveMonitorGainDb:effectiveMonitor(sourceId),setGlobalMonitorGain,setMediaMonitorGain,retryMonitor:applyMonitor,media,sourceId,selectSource,playSelection,playFile,playFrom,setCue,restoreCues,cues,validCue,workspaceSource,updateWorkspaceSource,options,update,get status(){return statusStore.getSnapshot();},statusStore,devices,error,refreshDevices,toggle,stop:()=>{void control('stop');},stopAndWait:()=>control('stop'),seek:(seconds:number)=>configure(seconds),seekShortcut,retry:()=>{if(current.current.active!==active)return;setDesired(true);configure();},mix:media?doc?.playbackMix[media.id]??{soloChannels:[],mutedChannels:[]}: {soloChannels:[],mutedChannels:[]},updateMix,selection:resolved().region};
+ const retry=()=>{
+   if(current.current.active!==active||!active||active.store.editingDisabled)return;
+   const failed=rateConfiguration.current;
+   if(failed?.failed){
+     intent.current=failed.intent;setDesired(failed.play);
+     configure(failed.seconds,{rateChange:true,explicitPlay:failed.explicitPlay,retryScope:failed.scope});
+     if(failed.cueSetsNextStart)intent.current={kind:'automatic'};
+   }
+   else{setDesired(true);configure();}
+ };
+ return{playing,active,monitor:visibleMonitor,monitorError,effectiveMonitorGainDb:effectiveMonitor(sourceId),setGlobalMonitorGain,setMediaMonitorGain,retryMonitor:applyMonitor,media,sourceId,selectSource,playSelection,playFile,playFrom,setCue,restoreCues,cues,validCue,workspaceSource,updateWorkspaceSource,options,update,rate,setRate,get status(){return statusStore.getSnapshot();},statusStore,devices,error,refreshDevices,toggle,stop:()=>{void control('stop');},stopAndWait:()=>control('stop'),seek:(seconds:number)=>configure(seconds,{userSeek:true}),seekShortcut,retry,mix:media?doc?.playbackMix[media.id]??{soloChannels:[],mutedChannels:[]}: {soloChannels:[],mutedChannels:[]},updateMix,selection:resolved().region};
 }
 export type PlaybackUI=ReturnType<typeof usePlayback>;
 export const PlaybackContext=createContext<PlaybackUI|null>(null);

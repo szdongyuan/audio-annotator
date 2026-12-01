@@ -32,3 +32,16 @@ it('recognizes complete short loops even when the next native position is higher
  clock.accept(status,0,true);expect(clock.position(30)).toBe(2.02);
  expect(clock.accept({...status,positionSeconds:2.015,consumedFrames:49440},30,true)).toBe(2.015);
 });
+
+it('predicts half as much source time for the same wall time at the effective half rate',()=>{
+ const clock=new PresentationClock();clock.accept(playing({rate:'half'}),0,false);
+ expect(clock.position(150)).toBeCloseTo(1.075);
+ expect(clock.position(1000)).toBe(1.125);
+});
+
+it('uses source-equivalent consumed frames to confirm a half-speed loop wrap',()=>{
+ const clock=new PresentationClock(),status=playing({rate:'half',firstSeconds:2,endSeconds:2.125,positionSeconds:2.0625});
+ clock.accept(status,0,true);expect(clock.position(125)).toBe(2.125);
+ expect(clock.accept({...status,positionSeconds:2.09375,consumedFrames:52500},125,true)).toBe(2.125);
+ expect(clock.accept({...status,positionSeconds:2.109375,consumedFrames:66000},250,true)).toBe(2.109375);
+});

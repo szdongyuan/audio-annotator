@@ -81,9 +81,13 @@ it('transport adapts to its measured container and keeps sound source and volume
  const api={available:()=>false,devices:async()=>[],listen:async()=>()=>{},control:async()=>emptyPlayback,configure:async()=>emptyPlayback};
  function App(){const ui=usePlayback(s.owner,s.media.id,undefined,api);return <TransportBar ui={ui} hasSelection onGain={vi.fn()}/>;}const view=render(<App/>);
  expect(measure).toBeTypeOf('function');act(()=>measure([{contentRect:{width:420}} as ResizeObserverEntry],{} as ResizeObserver));expect(screen.getByLabelText('播放控制')).toHaveAttribute('data-density','minimal');expect(screen.getByLabelText('快捷区域增益（dB）')).toBeInTheDocument();expect(screen.getByRole('button',{name:'应用区域增益'})).toBeDisabled();expect(screen.queryByLabelText('声音版本')).toBeNull();
+ const rate=screen.getByRole('combobox',{name:'播放倍速'});expect(rate).toBeEnabled();expect(rate).toHaveValue('normal');
+ expect(screen.getByRole('option',{name:'1×'})).toBeInTheDocument();expect(screen.getByRole('option',{name:'0.5×'})).toBeInTheDocument();
+ fireEvent.change(rate,{target:{value:'half'}});expect(rate).toHaveValue('half');
+ expect(fireEvent.keyDown(rate,{key:'ArrowRight'})).toBe(true);
  fireEvent.click(screen.getByRole('button',{name:'更多播放操作'}));fireEvent.click(screen.getByRole('menuitem',{name:'声音版本'}));expect(screen.getByRole('menuitem',{name:'原音'})).toBeInTheDocument();fireEvent.keyDown(screen.getAllByRole('menu').at(-1)!,{key:'Escape'});fireEvent.keyDown(screen.getByRole('menu'),{key:'Escape'});
  fireEvent.click(screen.getByRole('button',{name:'监听增益'}));expect(screen.getByLabelText('输出音量')).toBeInTheDocument();fireEvent.keyDown(screen.getByRole('dialog'),{key:'Escape'});
- act(()=>measure([{contentRect:{width:1100}} as ResizeObserverEntry],{} as ResizeObserver));expect(screen.getByLabelText('播放控制')).toHaveAttribute('data-density','full');expect(screen.getByRole('button',{name:'应用区域增益'})).toBeInTheDocument();expect(screen.getByLabelText('声音版本')).toBeInTheDocument();view.unmount();s.finish();
+ act(()=>measure([{contentRect:{width:1100}} as ResizeObserverEntry],{} as ResizeObserver));expect(screen.getByLabelText('播放控制')).toHaveAttribute('data-density','full');expect(screen.getByRole('button',{name:'应用区域增益'})).toBeInTheDocument();expect(screen.getByLabelText('声音版本')).toBeInTheDocument();expect(screen.getByRole('combobox',{name:'播放倍速'})).toHaveValue('half');view.unmount();s.finish();
 });
 
 it('StrictMode zero-gain completion closes cleanly without native content/history and allows another dismissible dialog',async()=>{

@@ -1,5 +1,7 @@
 use super::*;
-use annotator_core::{media::decode::decode, model::Change, project::LocalProject};
+use annotator_core::{
+    audio::PlaybackRate, media::decode::decode, model::Change, project::LocalProject,
+};
 use std::{
     path::{Path, PathBuf},
     sync::atomic::AtomicBool,
@@ -420,6 +422,7 @@ fn processed_playback_prepares_without_parent_locks_and_live_gain_keeps_generati
     let request = PlaybackRequest {
         project_id: id.clone(),
         media_id: media.clone(),
+        rate: PlaybackRate::Normal,
         mode: PlaybackMode::Selection {
             region: Region {
                 media_id: media.clone(),
@@ -438,6 +441,7 @@ fn processed_playback_prepares_without_parent_locks_and_live_gain_keeps_generati
         device_id: None,
         seek_seconds: Some(0.),
         play: true,
+        preserve_end: false,
     };
     let mut buffer = None;
     let status = playback_owned(
@@ -1146,6 +1150,7 @@ fn rejected_native_playback_parameters_preserve_active_audition_and_tile_leases(
     let valid = PlaybackRequest {
         project_id: id.clone(),
         media_id: media.clone(),
+        rate: PlaybackRate::Normal,
         mode: PlaybackMode::Selection {
             region: region.clone(),
             source: SelectionSource::Processed,
@@ -1157,6 +1162,7 @@ fn rejected_native_playback_parameters_preserve_active_audition_and_tile_leases(
         device_id: None,
         seek_seconds: Some(0.),
         play: true,
+        preserve_end: false,
     };
     let mut invalid = Vec::new();
     invalid.push((
@@ -1318,6 +1324,7 @@ fn playback_source_and_output_failures_still_retire_the_owned_session() {
         let request = PlaybackRequest {
             project_id: id.clone(),
             media_id: media,
+            rate: PlaybackRate::Normal,
             mode: annotator_core::audio::PlaybackMode::Processed,
             bypass: false,
             looping: false,
@@ -1326,6 +1333,7 @@ fn playback_source_and_output_failures_still_retire_the_owned_session() {
             device_id: None,
             seek_seconds: Some(0.),
             play: true,
+            preserve_end: false,
         };
         if source_missing {
             std::fs::remove_file(root.join("project/audio.wav")).unwrap();

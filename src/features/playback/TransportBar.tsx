@@ -41,6 +41,13 @@ export function TransportBar({ ui, onGain, onResetView, onResetMasks, onDevices,
         <button className="icon-button play-button" aria-label={ui.playing ? '暂停 · 空格' : '播放 · 空格'} disabled={disabled} onClick={ui.toggle}>{ui.playing ? <Pause size={20} /> : <Play size={20} />}</button>
         <button className="icon-button" aria-label="循环播放" aria-pressed={ui.options.looping} disabled={disabled} onClick={() => ui.update({ looping: !ui.options.looping })}><Repeat2 size={17} /></button>
       </div>
+      <label className="transport-rate">
+        播放倍速
+        <select value={ui.rate} disabled={disabled} onChange={e => ui.setRate(e.target.value === 'half' ? 'half' : 'normal')}>
+          <option value="normal">1×</option>
+          <option value="half">0.5×</option>
+        </select>
+      </label>
       <div className="playback-clock"><span>{time(status.positionSeconds)}</span><small>/ {time(duration)}</small></div>
       {width > 680 && <div className="playback-position">
         <input type="range" aria-label="播放位置" min={ui.selection ? status.firstSeconds : 0} max={ui.selection ? status.endSeconds || duration : duration} step="0.001" value={status.positionSeconds} disabled={disabled} onChange={e => ui.seek(Number(e.target.value))} />

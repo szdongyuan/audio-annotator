@@ -456,3 +456,576 @@ fn finite_headroom_survives_mixer_resampler_and_ring() {
         assert!((frame[1] / scalar + 0.2).abs() < 0.001);
     }
 }
+
+fn half_speed_renderer(
+    frame_count: u64,
+    mode: annotator_core::audio::PlaybackMode,
+    channels: usize,
+    device_rate: u32,
+    start: u64,
+    looping: bool,
+) -> annotator_core::error::Result<annotator_core::audio::renderer::Renderer> {
+    use annotator_core::{
+        audio::{
+            renderer::{RenderOptions, Renderer},
+            PlaybackRate, SourceInfo,
+        },
+        model::PlaybackMix,
+    };
+    Renderer::new_with_rate(
+        SourceInfo {
+            media_id: "m".into(),
+            sample_rate: 44100,
+            frame_count,
+            channel_count: channels,
+        },
+        mode,
+        &[],
+        RenderOptions {
+            mix: PlaybackMix::default(),
+            volume: 0.5,
+            device_rate,
+            start,
+            looping,
+        },
+        PlaybackRate::Half,
+    )
+}
+
+#[test]
+fn half_speed_preserves_stereo_pitch_and_exact_source_time_at_both_device_rates() {
+    use annotator_core::audio::PlaybackMode;
+    let phase = |i: u64| std::f64::consts::TAU * 437.23 * i as f64 / 44100.0;
+    let read = |start: u64, count: usize| {
+        Ok((start..start + count as u64)
+            .flat_map(|i| [phase(i).sin() as f32, phase(i).cos() as f32 * 0.5])
+            .collect())
+    };
+    let source_end = 44101;
+    for device_rate in [44100, 48000] {
+        let mut renderer =
+            half_speed_renderer(source_end, PlaybackMode::Original, 2, device_rate, 0, false)
+                .unwrap();
+        let mut samples = Vec::new();
+        let mut positions = Vec::new();
+        while let Some(chunk) = renderer.next(read).unwrap() {
+            assert_eq!(chunk.samples.len(), 2 * chunk.positions.len());
+            samples.extend(chunk.samples);
+            positions.extend(chunk.positions);
+        }
+        let expected = (2 * source_end * u64::from(device_rate) + 22050) / 44100;
+        assert_eq!(positions.len() as u64, expected);
+        for (index, &source_frame) in positions.iter().enumerate() {
+            let consumed = index as u64 + 1;
+            let expected_source = if consumed == expected {
+                source_end
+            } else {
+                consumed * 44100 / (2 * u64::from(device_rate))
+            };
+            assert_eq!(source_frame, expected_source);
+        }
+        let frames = samples.as_chunks::<2>().0;
+        let quarter = device_rate as usize / 4;
+        for span in frames[quarter..frames.len() - quarter].chunks_exact(quarter) {
+            let upward_crossings = span
+                .windows(2)
+                .filter(|w| w[0][0] <= 0.0 && w[1][0] > 0.0)
+                .count();
+            let hz = upward_crossings as f64 * f64::from(device_rate) / quarter as f64;
+            assert!((hz / 437.23 - 1.0).abs() < 0.02, "{device_rate}: {hz} Hz");
+            assert!(
+                span.iter().all(|&[left, right]| {
+                    let squared_amplitude = (left * 2.0).powi(2) + (right * 4.0).powi(2);
+                    (0.85..=1.02).contains(&squared_amplitude)
+                }),
+                "{device_rate}: stereo quadrature lost in interior"
+            );
+        }
+    }
+}
+
+#[test]
+fn half_speed_short_selection_uses_its_original_channel_and_nonzero_bounds() {
+    use annotator_core::{
+        audio::{PlaybackMode, SelectionSource},
+        model::Region,
+    };
+    let mut renderer = half_speed_renderer(
+        1000,
+        PlaybackMode::Selection {
+            region: Region {
+                media_id: "m".into(),
+                channel_index: 1,
+                start_seconds: 99.5 / 44100.0,
+                end_seconds: 103.5 / 44100.0,
+                low_hz: 500.0,
+                high_hz: 1500.0,
+            },
+            source: SelectionSource::Original,
+        },
+        2,
+        44100,
+        101,
+        false,
+    )
+    .unwrap();
+    assert_eq!(renderer.bounds(), (100, 104));
+    let mut positions = Vec::new();
+    while let Some(chunk) = renderer
+        .next(|start, count| {
+            Ok((start..start + count as u64)
+                .flat_map(|i| {
+                    [
+                        0.0,
+                        (std::f64::consts::TAU * 1000.0 * i as f64 / 44100.0).sin() as f32,
+                    ]
+                })
+                .collect())
+        })
+        .unwrap()
+    {
+        assert!(chunk
+            .samples
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .all(|f| f[0] == f[1]));
+        assert!(chunk.samples.iter().any(|sample| sample.abs() > 0.01));
+        positions.extend(chunk.positions);
+    }
+    assert_eq!(positions, [101, 102, 102, 103, 103, 104]);
+}
+
+#[test]
+fn half_speed_loop_restarts_stretch_and_device_filter_after_partial_cycle() {
+    use annotator_core::audio::PlaybackMode;
+    let frame_count = 4021;
+    let read = |start: u64, count: usize| {
+        Ok((start..start + count as u64)
+            .map(|i| (i as f32 * 0.17).sin() * (i as f32 / frame_count as f32))
+            .collect())
+    };
+    let mut renderer =
+        half_speed_renderer(frame_count, PlaybackMode::Original, 1, 48000, 711, true).unwrap();
+    let mut cycle = || {
+        let mut pcm = Vec::new();
+        let mut positions = Vec::new();
+        while positions.last() != Some(&frame_count) {
+            let chunk = renderer.next(read).unwrap().unwrap();
+            pcm.extend(chunk.samples);
+            positions.extend(chunk.positions);
+        }
+        (pcm, positions)
+    };
+    let partial = cycle();
+    let full = cycle();
+    let second_full = cycle();
+    assert_eq!(partial.1.first(), Some(&711));
+    assert_eq!(full.1.first(), Some(&0));
+    assert_eq!(
+        full.1.len() as u64,
+        (2 * frame_count * 48000 + 22050) / 44100
+    );
+    assert_eq!(full, second_full);
+
+    let mut fresh =
+        half_speed_renderer(frame_count, PlaybackMode::Original, 1, 48000, 0, false).unwrap();
+    let mut fresh_pcm = Vec::new();
+    while let Some(chunk) = fresh.next(read).unwrap() {
+        fresh_pcm.extend(chunk.samples);
+    }
+    assert_eq!(full.0, fresh_pcm);
+}
+
+#[test]
+fn half_speed_empty_and_sub_device_remainders_terminate_or_wrap() {
+    use annotator_core::audio::PlaybackMode;
+    let mut empty = half_speed_renderer(110, PlaybackMode::Original, 1, 8000, 9999, false).unwrap();
+    assert!(empty
+        .next(|_, _| panic!("nothing remains to read"))
+        .unwrap()
+        .is_none());
+    let mut looping = half_speed_renderer(110, PlaybackMode::Original, 1, 8000, 109, true).unwrap();
+    let chunk = looping
+        .next(|_, count| Ok(vec![0.25; count]))
+        .unwrap()
+        .unwrap();
+    assert_eq!(chunk.positions.len(), 40);
+    assert_eq!(chunk.positions.last(), Some(&110));
+    assert!(half_speed_renderer(1, PlaybackMode::Original, 1, 8000, 0, true).is_err());
+
+    // Stretching can also make a source shorter than one normal-speed device
+    // frame playable, so the zero-output check must use the selected rate.
+    let mut one = half_speed_renderer(2, PlaybackMode::Original, 1, 8000, 0, false).unwrap();
+    let chunk = one.next(|_, count| Ok(vec![0.25; count])).unwrap().unwrap();
+    assert_eq!(chunk.positions, [2]);
+    assert!(one
+        .next(|_, _| panic!("nothing remains to read"))
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn half_speed_keeps_the_dominant_pitch_of_low_audible_tones() {
+    use annotator_core::audio::PlaybackMode;
+    use rustfft::{num_complex::Complex, FftPlanner};
+
+    let sample_rate = 44100;
+    let source_frames = 2 * u64::from(sample_rate);
+    let fft_length = 1 << 17;
+    let fft = FftPlanner::new().plan_fft_forward(fft_length);
+    let mut errors = Vec::new();
+    for hz in [20.0, 24.0, 30.0, 40.0] {
+        let angular_frequency = std::f64::consts::TAU * hz / f64::from(sample_rate);
+        let mut renderer = half_speed_renderer(
+            source_frames,
+            PlaybackMode::Original,
+            2,
+            sample_rate,
+            0,
+            false,
+        )
+        .unwrap();
+        let mut left = Vec::new();
+        while let Some(chunk) = renderer
+            .next(|start, count| {
+                Ok((start..start + count as u64)
+                    .flat_map(|i| {
+                        let phase = angular_frequency * i as f64;
+                        [phase.sin() as f32, phase.cos() as f32]
+                    })
+                    .collect())
+            })
+            .unwrap()
+        {
+            left.extend(
+                chunk
+                    .samples
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|frame| frame[0]),
+            );
+        }
+        assert_eq!(left.len() as u64, 2 * source_frames);
+        let middle = (left.len() - fft_length) / 2;
+        let mut spectrum: Vec<_> = left[middle..middle + fft_length]
+            .iter()
+            .enumerate()
+            .map(|(i, &sample)| {
+                let window =
+                    0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / fft_length as f64).cos();
+                Complex::new(f64::from(sample) * window, 0.0)
+            })
+            .collect();
+        fft.process(&mut spectrum);
+        let peak = (1..fft_length / 2)
+            .max_by(|&a, &b| spectrum[a].norm_sqr().total_cmp(&spectrum[b].norm_sqr()))
+            .unwrap();
+        let peak_hz = peak as f64 * f64::from(sample_rate) / fft_length as f64;
+        if (peak_hz / hz - 1.0).abs() >= 0.02 {
+            errors.push((hz, peak_hz));
+        }
+    }
+    assert!(errors.is_empty(), "expected and measured pitch: {errors:?}");
+}
+
+#[test]
+fn half_speed_keeps_high_frequency_carrier_energy() {
+    use annotator_core::{
+        audio::{
+            renderer::{RenderOptions, Renderer},
+            PlaybackMode, PlaybackRate, SourceInfo,
+        },
+        model::PlaybackMix,
+    };
+
+    let mut attenuated = Vec::new();
+    for (sample_rate, hz) in [(22050, 5512.5), (44100, 16537.5)] {
+        let angular_frequency = std::f64::consts::TAU * hz / f64::from(sample_rate);
+        let mut renderer = Renderer::new_with_rate(
+            SourceInfo {
+                media_id: "m".into(),
+                sample_rate,
+                frame_count: u64::from(sample_rate),
+                channel_count: 2,
+            },
+            PlaybackMode::Original,
+            &[],
+            RenderOptions {
+                mix: PlaybackMix::default(),
+                volume: 1.0,
+                device_rate: sample_rate,
+                start: 0,
+                looping: false,
+            },
+            PlaybackRate::Half,
+        )
+        .unwrap();
+
+        let mut samples = Vec::new();
+        while let Some(chunk) = renderer
+            .next(|start, count| {
+                Ok((start..start + count as u64)
+                    .flat_map(|i| {
+                        let sample = (angular_frequency * i as f64 + 0.713).sin() as f32;
+                        [sample; 2]
+                    })
+                    .collect())
+            })
+            .unwrap()
+        {
+            samples.extend(
+                chunk
+                    .samples
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|frame| frame[0]),
+            );
+        }
+        let seconds = sample_rate as usize;
+        assert_eq!(samples.len(), 2 * seconds);
+        let (mut in_phase, mut quadrature) = (0.0, 0.0);
+        for (i, &sample) in samples[seconds / 2..seconds / 2 + seconds]
+            .iter()
+            .enumerate()
+        {
+            let (sin, cos) = (angular_frequency * i as f64).sin_cos();
+            in_phase += f64::from(sample) * cos;
+            quadrature += f64::from(sample) * sin;
+        }
+        let amplitude = 2.0 * in_phase.hypot(quadrature) / f64::from(sample_rate);
+        if amplitude < 0.95 {
+            attenuated.push((sample_rate, hz, amplitude));
+        }
+    }
+    assert!(attenuated.is_empty(), "carrier amplitude: {attenuated:?}");
+}
+
+#[test]
+fn half_speed_renders_each_isolated_stereo_impact_once_at_its_source_time() {
+    use annotator_core::audio::PlaybackMode;
+
+    let source_frames = 44100;
+    let mut errors = Vec::new();
+    for impacts in [&[4095, 4295][..], &[22117], &[43332], &[44070]] {
+        let mut renderer =
+            half_speed_renderer(source_frames, PlaybackMode::Original, 2, 44100, 0, false).unwrap();
+        let mut left_hits = Vec::new();
+        let mut right_hits = Vec::new();
+        let mut produced = 0;
+        while let Some(chunk) = renderer
+            .next(|start, count| {
+                Ok((start..start + count as u64)
+                    .flat_map(|frame| {
+                        [
+                            if impacts.contains(&frame) { 0.8 } else { 0.0 },
+                            if frame > 0 && impacts.contains(&(frame - 1)) {
+                                -0.6
+                            } else {
+                                0.0
+                            },
+                        ]
+                    })
+                    .collect())
+            })
+            .unwrap()
+        {
+            for (frame, &position) in chunk
+                .samples
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .zip(&chunk.positions)
+            {
+                if frame[0].abs() > 0.04 {
+                    left_hits.push((produced, position, frame[0]));
+                }
+                if frame[1].abs() > 0.04 {
+                    right_hits.push((produced, position, frame[1]));
+                }
+                produced += 1;
+            }
+        }
+        assert_eq!(produced, 2 * source_frames);
+        let expected_left: Vec<_> = impacts
+            .iter()
+            .map(|&frame| (2 * frame, frame, 0.4))
+            .collect();
+        let expected_right: Vec<_> = impacts
+            .iter()
+            .map(|&frame| (2 * frame + 1, frame + 1, -0.3))
+            .collect();
+        if left_hits != expected_left || right_hits != expected_right {
+            errors.push((impacts, left_hits, right_hits));
+        }
+    }
+    assert!(errors.is_empty(), "rendered impacts: {errors:?}");
+}
+
+#[test]
+fn half_speed_keeps_a_short_windowed_burst_as_one_event() {
+    use annotator_core::audio::PlaybackMode;
+
+    let source_frames = 44100;
+    let burst_start = 42037;
+    let burst_frames = 221;
+    let mut renderer =
+        half_speed_renderer(source_frames, PlaybackMode::Original, 2, 44100, 0, false).unwrap();
+    let mut produced = 0;
+    let mut audible = Vec::new();
+    while let Some(chunk) = renderer
+        .next(|start, count| {
+            Ok((start..start + count as u64)
+                .flat_map(|frame| {
+                    let mut sample = 0.0;
+                    if (burst_start..burst_start + burst_frames).contains(&frame) {
+                        let local = (frame - burst_start) as f64;
+                        let window = (1.0
+                            - (std::f64::consts::TAU * local / burst_frames as f64).cos())
+                            / 2.0;
+                        sample = (window * (std::f64::consts::TAU * 2500.0 * local / 44100.0).sin())
+                            as f32;
+                    }
+                    [sample, -sample * 0.75]
+                })
+                .collect())
+        })
+        .unwrap()
+    {
+        for &[left, right] in chunk.samples.as_chunks::<2>().0 {
+            if left.abs() > 0.025 {
+                assert!((right + 0.75 * left).abs() < 0.000001);
+                audible.push((produced, left.abs()));
+            }
+            produced += 1;
+        }
+    }
+    assert_eq!(produced, 2 * source_frames);
+    let (first, _) = *audible.first().expect("the burst should remain audible");
+    let (last, _) = *audible.last().unwrap();
+    assert!(
+        first.abs_diff(2 * burst_start) < 44,
+        "first audible frame {first}"
+    );
+    assert!(
+        last - first <= burst_frames,
+        "burst spans {} frames",
+        last - first
+    );
+    assert!(audible.iter().any(|&(_, amplitude)| amplitude > 0.45));
+}
+
+#[test]
+fn half_speed_short_selection_retains_one_impact_at_the_original_position() {
+    use annotator_core::{
+        audio::{PlaybackMode, SelectionSource},
+        model::Region,
+    };
+
+    let (first, end) = (2000, 2264);
+    let impact = first + 100;
+    let mode = PlaybackMode::Selection {
+        region: Region {
+            media_id: "m".into(),
+            channel_index: 0,
+            start_seconds: (first as f64 - 0.5) / 44100.0,
+            end_seconds: (end as f64 - 0.5) / 44100.0,
+            low_hz: 0.0,
+            high_hz: 22050.0,
+        },
+        source: SelectionSource::Original,
+    };
+    let mut renderer = half_speed_renderer(44100, mode, 1, 44100, first, false).unwrap();
+    assert_eq!(renderer.bounds(), (first, end));
+
+    let mut frames = 0;
+    let mut hits = Vec::new();
+    while let Some(chunk) = renderer
+        .next(|start, count| {
+            Ok((start..start + count as u64)
+                .map(|frame| if frame == impact { 0.8 } else { 0.0 })
+                .collect())
+        })
+        .unwrap()
+    {
+        for (&position, &[left, right]) in
+            chunk.positions.iter().zip(chunk.samples.as_chunks::<2>().0)
+        {
+            if left.abs() > 0.02 {
+                assert_eq!(left, right);
+                hits.push((frames, position));
+            }
+            frames += 1;
+        }
+    }
+    assert_eq!(frames, 2 * (end - first));
+    assert_eq!(hits, [(2 * (impact - first), impact)]);
+}
+
+#[test]
+fn half_speed_impact_alignment_is_independent_of_media_volume() {
+    use annotator_core::{
+        audio::{
+            renderer::{RenderOptions, Renderer},
+            PlaybackMode, PlaybackRate, SourceInfo,
+        },
+        model::PlaybackMix,
+    };
+
+    let impact = 5000;
+    let render = |volume| {
+        let mut renderer = Renderer::new_with_rate(
+            SourceInfo {
+                media_id: "m".into(),
+                sample_rate: 44100,
+                frame_count: 10000,
+                channel_count: 1,
+            },
+            PlaybackMode::Original,
+            &[],
+            RenderOptions {
+                mix: PlaybackMix::default(),
+                volume,
+                device_rate: 44100,
+                start: 0,
+                looping: false,
+            },
+            PlaybackRate::Half,
+        )
+        .unwrap();
+        let mut left = Vec::new();
+        while let Some(chunk) = renderer
+            .next(|start, count| {
+                Ok((start..start + count as u64)
+                    .map(|frame| if frame == impact { 0.75 } else { 0.0 })
+                    .collect())
+            })
+            .unwrap()
+        {
+            left.extend(
+                chunk
+                    .samples
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|frame| frame[0]),
+            );
+        }
+        left
+    };
+
+    let baseline = render(1.0);
+    assert_eq!(baseline[2 * impact as usize], 0.75);
+    for volume in [0.01, 0.001, 0.0] {
+        let scaled = render(volume);
+        assert_eq!(scaled.len(), baseline.len());
+        let mismatches = scaled
+            .iter()
+            .zip(&baseline)
+            .filter(|&(&actual, &expected)| (actual - expected * volume).abs() > 0.000001)
+            .count();
+        assert_eq!(mismatches, 0, "volume {volume}");
+    }
+}
