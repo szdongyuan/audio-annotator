@@ -1,5 +1,6 @@
 import { useCollaboration } from '../collaboration/useCollaboration';
 import type { CollaborationCommands } from '../../bridge/collaboration';
+import { emptyPlayback } from '../../bridge/playback';
 import { act,renderHook,waitFor } from '@testing-library/react';
 import { beforeEach,expect,it,vi } from 'vitest';
 const invoke=vi.hoisted(()=>vi.fn());
@@ -12,7 +13,14 @@ const nonceA='11111111-1111-4111-8111-111111111111',nonceB='22222222-2222-4222-8
 function opened(nonce=nonceA):OpenedProject{return{snapshot:{document:structuredClone(fixture) as never,canUndo:false,canRedo:false},persistedRevision:fixture.revision,recovery:null,path:'shared',collaboration:{projectFlavor:'default' as const,identityMode:'profile' as const,canWriteAnnotations:true,canImportMedia:true,hiddenMediaIds:[],catalogPending:false,runtimeNonce:nonce,actor:{authorId:'11111111-1111-4111-8111-111111111111',displayName:'本机身份',createdAt:'2026-10-26T00:00:00Z'},preferences:{monitorGainDb:0,mediaMonitorGainDb:{},volume:.75,deviceId:null,loopEnabled:false,source:'processed'}}};}
 function transition(o:OpenedProject):Transition{return{opened:o,status:{formatVersion:1,...o.collaboration,shared:true,projectId:fixture.projectId,pending:false,recoveryRequired:false,busy:false,lastSuccessMs:null,error:null,retirement:null,purgeMaintenance:{total:0,items:[]},snapshot:null} as CollaborationStatus};}
 function setup(o=opened()){const api:LocalProjectCommands={choose:async()=>'/project',open:async()=>o,create:vi.fn(),save:vi.fn(),close:vi.fn(),recover:vi.fn(),saveAs:vi.fn(),cancelRecovery:vi.fn(),onCloseRequested:async()=>()=>{},destroyWindow:vi.fn()};const hook=renderHook(()=>useProjectLifecycle(api));return{hook,api};}
-beforeEach(()=>{invoke.mockReset();invoke.mockImplementation(async(name,args)=>name==='collaboration_status'?transition(opened()).status:name==='save_project'?args.expectedRevision:undefined);});
+beforeEach(()=>{
+ invoke.mockReset();
+ invoke.mockImplementation(async(name,args)=>{
+  if(name==='collaboration_status')return transition(opened()).status;
+  if(name==='save_project')return args.expectedRevision;
+  if(name==='playback_control')return emptyPlayback;
+ });
+});
 it('adopts atomic context and binds all later old closures to their original nonce',async()=>{
  const {hook}=setup();await act(()=>hook.result.current.open('open'));const a=hook.result.current.active!;const oldPlayback=a.commands!.playback;
  await act(()=>hook.result.current.performCollaboration(a,async()=>transition(opened(nonceB))));const b=hook.result.current.active!;expect(b).not.toBe(a);expect(a.store.editingDisabled).toBe(true);

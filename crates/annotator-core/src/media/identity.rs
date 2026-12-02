@@ -69,3 +69,13 @@ pub fn fingerprint(
     }
     Ok(format!("{:x}", hash.finalize()))
 }
+
+/// Resolve a source referenced by an already validated project document.
+pub fn document_source_path(root: &Path, source_ref: &str) -> std::path::PathBuf {
+    let source = Path::new(source_ref);
+    if source.is_absolute() {
+        source.to_path_buf()
+    } else {
+        root.join(source)
+    }
+}

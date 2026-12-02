@@ -1,5 +1,6 @@
 import { retryAdmission } from './admission';
 import { exchangeClient } from './exchange';
+import { emptyPlayback } from './playback';
 import fixture from '../../tests/fixtures/document-v3.json';
 import { describe,expect,it,vi } from 'vitest';
 const invoked=vi.hoisted(()=>vi.fn());
@@ -9,7 +10,7 @@ import { collaborationClient } from './collaboration';
 describe('captured runtime authority',()=>{
  it('binds delayed calls to the original identity across every transport family',async()=>{
   const a=createRuntimeCommands('actor-a'), b=createRuntimeCommands('actor-b');
-  invoked.mockResolvedValue(undefined);
+  invoked.mockImplementation(async command=>command==='playback_control'?emptyPlayback:undefined);
   await a.playback.control('stop');await b.playback.control('stop');
   await a.media.status('project');await a.tiles.cancel('project','view',1);
   await a.projects.close('project',3,false);
@@ -17,7 +18,8 @@ describe('captured runtime authority',()=>{
   expect(invoked.mock.calls.map(c=>c[1].runtimeNonce)).toEqual(['actor-a','actor-b','actor-a','actor-a','actor-a','actor-a']);
  });
  it('preserves ordinary command argument shapes',async()=>{
-  invoked.mockClear();await createRuntimeCommands().playback.control('reset');
+  invoked.mockClear();invoked.mockResolvedValueOnce(emptyPlayback);
+  await createRuntimeCommands().playback.control('reset');
   expect(invoked).toHaveBeenCalledWith('playback_control',{action:'reset'});
  });
  it('creates collaboration copies using the selected native profile without credentials',async()=>{

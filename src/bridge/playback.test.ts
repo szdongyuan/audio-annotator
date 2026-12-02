@@ -1,11 +1,91 @@
 import {expect,it,vi} from 'vitest';
-const invoked=vi.hoisted(()=>vi.fn());
+const { invoked, listened }=vi.hoisted(()=>({invoked:vi.fn(),listened:vi.fn()}));
 vi.mock('@tauri-apps/api/core',()=>({invoke:invoked,isTauri:()=>true}));
+vi.mock('@tauri-apps/api/event',()=>({listen:listened}));
 import {createPlaybackClient,emptyPlayback} from './playback';
 const id='11111111-1111-4111-8111-111111111111';
+const monitorRequest={projectId:id,mediaId:id,generation:9,monitorGainDb:6};
+const configureRequest={
+ projectId:id,mediaId:id,mode:{mode:'original'} as const,bypass:false,looping:false,
+ volume:1,monitorGainDb:0,deviceId:null,seekSeconds:null,play:false,
+};
+const legacyStatus=Object.fromEntries(Object.entries({
+ ...emptyPlayback,projectId:id,mediaId:id,generation:9,
+}).filter(([key])=>key!=='rate'));
+const statusSamples=[
+ {payload:legacyStatus,expected:'normal'},
+ {payload:{...legacyStatus,rate:'normal'},expected:'normal'},
+ {payload:{...legacyStatus,rate:'half'},expected:'half'},
+] as const;
+const invalidStatuses=[
+ ...['fast',null,0.5,undefined].map(rate=>({...legacyStatus,rate})),
+ {...legacyStatus,rate:'half',positionSeconds:NaN},
+ {...legacyStatus,rate:'half',unknown:1},
+];
+
+it.each(['configure','monitorGain','control'] as const)('validates and normalizes the %s status rate',async command=>{
+ const api=createPlaybackClient('owner');
+ const getStatus={
+  configure:()=>api.configure(configureRequest),
+  monitorGain:()=>api.monitorGain(monitorRequest),
+  control:()=>api.control('pause'),
+ }[command];
+ for(const {payload,expected} of statusSamples) {
+  invoked.mockResolvedValue(payload);
+  await expect(getStatus()).resolves.toMatchObject({rate:expected});
+ }
+ for(const payload of invalidStatuses) {
+  invoked.mockResolvedValue(payload);
+  await expect(getStatus()).rejects.toThrow('Invalid playback boundary');
+ }
+});
+
+it('forwards an explicit half-speed request and lets native default an omitted rate',async()=>{
+ const api=createPlaybackClient('owner');
+ invoked.mockResolvedValue(legacyStatus);
+ await api.configure(configureRequest);
+ expect(invoked).toHaveBeenLastCalledWith('playback_configure',{runtimeNonce:'owner',request:configureRequest},undefined);
+ const halfRequest={...configureRequest,rate:'half'} as const;
+ invoked.mockResolvedValue({...legacyStatus,rate:'half'});
+ await api.configure(halfRequest);
+ expect(invoked).toHaveBeenLastCalledWith('playback_configure',{runtimeNonce:'owner',request:halfRequest},undefined);
+ for(const rate of ['fast',null,0.5,undefined]) {
+  invoked.mockClear();
+  await expect(api.configure({...configureRequest,rate} as typeof halfRequest)).rejects.toThrow('Invalid playback boundary');
+  expect(invoked).not.toHaveBeenCalled();
+ }
+});
+
+it('forwards a boolean preserveEnd request and rejects invalid boundary values',async()=>{
+ const api=createPlaybackClient();
+ const request={...configureRequest,preserveEnd:true,rate:'half'} as const;
+ invoked.mockResolvedValue({...legacyStatus,rate:'half'});
+ await api.configure(request);
+ expect(invoked).toHaveBeenLastCalledWith('playback_configure',{request});
+ invoked.mockClear();
+ await expect(api.configure({...request,preserveEnd:'true'} as unknown as typeof request)).rejects.toThrow('Invalid playback boundary');
+ expect(invoked).not.toHaveBeenCalled();
+});
+
+it('validates and normalizes progress events and returns the original unlisten function',async()=>{
+ const api=createPlaybackClient();
+ const callback=vi.fn();
+ const unlisten=vi.fn();
+ listened.mockResolvedValue(unlisten);
+ await expect(api.listen(callback)).resolves.toBe(unlisten);
+ expect(listened).toHaveBeenCalledWith('playback-progress',expect.any(Function));
+ const progress=listened.mock.lastCall![1];
+ for(const {payload,expected} of statusSamples) {
+  progress({payload});
+  expect(callback).toHaveBeenLastCalledWith({...payload,rate:expected});
+ }
+ for(const payload of invalidStatuses) progress({payload});
+ expect(callback).toHaveBeenCalledTimes(statusSamples.length);
+});
+
 it('binds strict realtime monitor request and response to captured runtime',async()=>{
  const api=createPlaybackClient('owner');
- const request={projectId:id,mediaId:id,generation:9,monitorGainDb:6};
+ const request=monitorRequest;
  invoked.mockResolvedValue({...emptyPlayback,projectId:id,mediaId:id,generation:9});
  await api.monitorGain(request);
  expect(invoked).toHaveBeenCalledWith('playback_monitor_gain',{runtimeNonce:'owner',request},undefined);

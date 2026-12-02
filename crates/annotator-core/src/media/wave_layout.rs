@@ -9,6 +9,10 @@ use std::{
 };
 use symphonia::core::audio::Channels;
 
+pub fn is_riff_wave(header: &[u8]) -> bool {
+    header.len() >= 12 && &header[..4] == b"RIFF" && &header[8..12] == b"WAVE"
+}
+
 pub(super) struct WaveLayout {
     pub channel_count: u16,
     pub explicit_mask: Option<Channels>,
@@ -35,7 +39,7 @@ pub(super) fn inspect(
     }
     let mut file = File::open(path).map_err(|_| invalid())?;
     let header = read_at::<12>(&mut file, 0)?;
-    if &header[..4] != b"RIFF" || &header[8..] != b"WAVE" {
+    if !is_riff_wave(&header) {
         return Ok(None);
     }
     let end = u32::from_le_bytes(header[4..8].try_into().unwrap()) as u64 + 8;

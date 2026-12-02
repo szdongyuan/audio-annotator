@@ -391,7 +391,7 @@ function arrowSeekRig(selection?:Region){
  doc.media[0].frameCount=doc.media[0].sampleRate*10;
  let generation=0,stream={...emptyPlayback},emit!:(status:PlaybackStatus)=>void,renders=0;
  const configured=(r:PlaybackRequest):PlaybackStatus=>{
-  stream={...emptyPlayback,generation:++generation,projectId:r.projectId,mediaId:r.mediaId,state:r.play?'playing':'paused',positionSeconds:r.seekSeconds??stream.positionSeconds,firstSeconds:r.mode.mode==='selection'?r.mode.region.startSeconds:0,endSeconds:r.mode.mode==='selection'?r.mode.region.endSeconds:10};
+  stream={...emptyPlayback,generation:++generation,projectId:r.projectId,mediaId:r.mediaId,state:r.play?'playing':'paused',rate:r.rate??'normal',positionSeconds:r.seekSeconds??stream.positionSeconds,firstSeconds:r.mode.mode==='selection'?r.mode.region.startSeconds:0,endSeconds:r.mode.mode==='selection'?r.mode.region.endSeconds:10};
   return stream;
  };
  const api={available:()=>true,devices:async()=>[],listen:async(cb:typeof emit)=>{emit=cb;return()=>{};},control:vi.fn(async(action:string)=>{stream={...stream,generation:++generation,state:action==='pause'?'paused':'stopped',...(action==='reset'?{projectId:null,mediaId:null,positionSeconds:0}:{})};return stream;}),configure:vi.fn(async(r:PlaybackRequest)=>configured(r))};
@@ -399,9 +399,10 @@ function arrowSeekRig(selection?:Region){
  const arrow=(key='ArrowRight')=>{let accepted=false;act(()=>{accepted=hook.result.current.seekShortcut({key,target:document.body});});return accepted;};
  const waitCalls=async(n:number)=>{await waitFor(()=>expect(api.configure).toHaveBeenCalledTimes(n));await act(async()=>{});};
  const publish=(patch:Partial<PlaybackStatus>)=>act(()=>{stream={...stream,...patch};emit(stream);});
+ const advance=(seconds:number)=>{stream={...stream,positionSeconds:seconds};};
  const hold=()=>{let release!:()=>void,reject!:(reason:unknown)=>void;api.configure.mockImplementationOnce(async r=>new Promise<PlaybackStatus>((resolve,fail)=>{release=()=>resolve(configured(r));reject=fail;}));return{release:()=>release(),reject:(reason:unknown)=>reject(reason)};};
  const dispose=()=>{hook.unmount();s.active.lifecycle.dispose();};
- return{s,doc,id,api,hook,arrow,waitCalls,publish,hold,dispose,renders:()=>renders,last:()=>api.configure.mock.calls.at(-1)![0]};
+ return{s,doc,id,api,hook,arrow,waitCalls,publish,advance,hold,dispose,renders:()=>renders,last:()=>api.configure.mock.calls.at(-1)![0]};
 }
 it('arrow seek reads latest native progress without workspace renders and preserves playing intent',async()=>{
  const r=arrowSeekRig();act(()=>r.hook.result.current.playFile());await r.waitCalls(1);
@@ -493,4 +494,341 @@ it('arrow seek starts from reset position after a source round trip before reset
    expect(r.last()).toMatchObject({mediaId:r.id,seekSeconds:action==='play'?0:2,play:action==='play'});
   }finally{r.dispose();}
  }
+});
+
+it('samples the live native position when changing rate and ignores obsolete progress',async()=>{
+ const r=arrowSeekRig();
+ try{
+  act(()=>r.hook.result.current.playFile());await r.waitCalls(1);
+  r.publish({positionSeconds:4.25,consumedFrames:204000});
+  const previous=r.hook.result.current.status,held=r.hold();
+  act(()=>r.hook.result.current.setRate('half'));await r.waitCalls(2);
+  expect(r.last()).toMatchObject({rate:'half',play:true,seekSeconds:null,preserveEnd:true});
+  r.publish({positionSeconds:5});expect(r.hook.result.current.status.positionSeconds).toBe(4.25);
+  await act(async()=>held.release());
+  expect(r.hook.result.current.status).toMatchObject({rate:'half',positionSeconds:5});
+  const current=r.hook.result.current.status;
+  r.publish({...previous,positionSeconds:7});expect(r.hook.result.current.status).toBe(current);
+  expect(r.arrow()).toBe(true);await r.waitCalls(3);expect(r.last()).toMatchObject({rate:'half',seekSeconds:7});
+  expect(r.arrow('ArrowLeft')).toBe(true);await r.waitCalls(4);expect(r.last()).toMatchObject({rate:'half',seekSeconds:5});
+ }finally{r.dispose();}
+});
+
+it('retains the rate and range without starting when stopped or switching rate while paused',async()=>{
+ const region={...fixture.annotations[0].region,startSeconds:3,endSeconds:7},r=arrowSeekRig(region);
+ try{
+  act(()=>r.hook.result.current.setRate('half'));await act(async()=>{});
+  expect(r.api.configure).not.toHaveBeenCalled();expect(r.hook.result.current.status.state).toBe('stopped');
+  act(()=>r.hook.result.current.playSelection(region,'original'));await r.waitCalls(1);
+  expect(r.last()).toMatchObject({rate:'half',mode:{mode:'selection',selectionSource:'original',region},seekSeconds:3,play:true});
+  r.publish({positionSeconds:4.25});act(()=>r.hook.result.current.toggle());
+  await waitFor(()=>expect(r.hook.result.current.status.state).toBe('paused'));
+  const held=r.hold();act(()=>r.hook.result.current.setRate('normal'));await r.waitCalls(2);
+  expect(r.last()).toMatchObject({rate:'normal',mode:{mode:'selection',selectionSource:'original',region},seekSeconds:null,play:false});
+  await act(async()=>held.release());
+  expect(r.hook.result.current.status).toMatchObject({state:'paused',positionSeconds:4.25});
+  act(()=>r.hook.result.current.stop());await waitFor(()=>expect(r.hook.result.current.status.state).toBe('stopped'));
+  const stopped=r.hook.result.current.status;
+  act(()=>r.hook.result.current.setRate('half'));await act(async()=>{});
+  expect(r.api.configure).toHaveBeenCalledTimes(2);expect(r.hook.result.current.status).toBe(stopped);
+ }finally{r.dispose();}
+});
+
+it.each(['seek','play-from'] as const)('prefers the latest explicit source target during an unsettled %s and rapid rate changes',async action=>{
+ const r=arrowSeekRig();
+ try{
+  act(()=>r.hook.result.current.playFile());await r.waitCalls(1);r.publish({positionSeconds:2});
+  const held=r.hold();
+  act(()=>action==='seek'?r.hook.result.current.seek(6):r.hook.result.current.playFrom(r.s.active,r.id,6));await r.waitCalls(2);
+  act(()=>{
+   if(action==='seek')r.hook.result.current.seek(7);
+   r.hook.result.current.setRate('half');
+   r.hook.result.current.setRate('normal');r.hook.result.current.setRate('half');
+  });
+  await act(async()=>held.release());await r.waitCalls(3);
+  expect(r.last()).toMatchObject({rate:'half',seekSeconds:action==='seek'?7:6,play:true});
+ }finally{r.dispose();}
+});
+
+it('applies the latest rate with the latest pause intent when a rate configure is unsettled',async()=>{
+ const r=arrowSeekRig();
+ try{
+  act(()=>r.hook.result.current.playFile());await r.waitCalls(1);r.publish({positionSeconds:4.25});
+  const held=r.hold();act(()=>r.hook.result.current.setRate('half'));await r.waitCalls(2);
+  act(()=>{r.hook.result.current.setRate('normal');r.hook.result.current.toggle();});
+  expect(r.hook.result.current.playing).toBe(false);
+  await act(async()=>held.release());await r.waitCalls(3);
+  expect(r.last()).toMatchObject({rate:'normal',seekSeconds:null,play:false});
+  expect(r.hook.result.current.status).toMatchObject({rate:'normal',state:'paused',positionSeconds:4.25});
+ }finally{r.dispose();}
+});
+
+it.each(['in flight','still queued'] as const)('keeps a seek %s when Pause and a rate change supersede it',async timing=>{
+ const r=arrowSeekRig();
+ try{
+  act(()=>r.hook.result.current.playFile());await r.waitCalls(1);r.publish({positionSeconds:2});
+  const held=timing==='in flight'?r.hold():null;
+  if(held){act(()=>r.hook.result.current.seek(6));await r.waitCalls(2);}
+  act(()=>{
+   if(!held)r.hook.result.current.seek(6);
+   r.hook.result.current.toggle();
+   r.hook.result.current.setRate('half');
+  });
+  if(held)await act(async()=>held.release());
+  await r.waitCalls(held?3:2);
+  expect(r.last()).toMatchObject({rate:'half',seekSeconds:6,play:false});
+  expect(r.last()).not.toHaveProperty('preserveEnd');
+  expect(r.hook.result.current.status).toMatchObject({state:'paused',positionSeconds:6});
+ }finally{r.dispose();}
+});
+
+it('applies a queued seek when Pause acknowledges before the rate changes',async()=>{
+ const r=arrowSeekRig();
+ try{
+  act(()=>r.hook.result.current.playFile());await r.waitCalls(1);r.publish({positionSeconds:2});
+  const held=r.hold();act(()=>r.hook.result.current.update({volume:.5}));await r.waitCalls(2);
+  act(()=>{r.hook.result.current.seek(6);r.hook.result.current.toggle();});
+  await act(async()=>held.release());
+  await waitFor(()=>expect(r.hook.result.current.status.state).toBe('paused'));
+  expect(r.hook.result.current.status.positionSeconds).toBe(6);
+  expect(r.last()).toMatchObject({rate:'normal',seekSeconds:6,play:false});
+  act(()=>r.hook.result.current.setRate('half'));await r.waitCalls(4);
+  expect(r.last()).toMatchObject({rate:'half',seekSeconds:null,play:false});
+  expect(r.hook.result.current.status).toMatchObject({state:'paused',positionSeconds:6});
+ }finally{r.dispose();}
+});
+
+it('uses the native acknowledged Pause position when no explicit seek is pending',async()=>{
+ const r=arrowSeekRig();
+ try{
+  act(()=>r.hook.result.current.playFile());await r.waitCalls(1);r.publish({positionSeconds:2});
+  const nativeControl=r.api.control.getMockImplementation()!;
+  let releasePause!:()=>void;
+  r.api.control.mockImplementationOnce(action=>new Promise(resolve=>{releasePause=()=>resolve(nativeControl(action));}));
+  act(()=>r.hook.result.current.toggle());
+  await waitFor(()=>expect(releasePause).toBeTypeOf('function'));
+  r.advance(3);
+  act(()=>r.hook.result.current.setRate('half'));
+  expect(r.hook.result.current.status.positionSeconds).toBe(2);
+  await act(async()=>releasePause());await r.waitCalls(2);
+  expect(r.last()).toMatchObject({rate:'half',seekSeconds:null,play:false});
+  expect(r.hook.result.current.status).toMatchObject({rate:'half',state:'paused',positionSeconds:3});
+ }finally{r.dispose();}
+});
+
+it('pauses native playback when setting a cue supersedes the paused seek',async()=>{
+ const r=arrowSeekRig();
+ try{
+  act(()=>r.hook.result.current.playFile());await r.waitCalls(1);r.publish({positionSeconds:2});
+  const held=r.hold();act(()=>r.hook.result.current.update({volume:.5}));await r.waitCalls(2);
+  act(()=>{
+   r.hook.result.current.seek(6);
+   r.hook.result.current.toggle();
+   r.hook.result.current.setCue(r.s.active,r.id,8);
+  });
+  await act(async()=>held.release());
+  expect(r.api.control).toHaveBeenLastCalledWith('pause');
+  expect(r.api.configure).toHaveBeenCalledTimes(2);
+  expect(r.hook.result.current.status).toMatchObject({state:'paused',positionSeconds:2});
+ }finally{r.dispose();}
+});
+
+it('retries a paused rate change after a new cue and uses the cue on the next Play',async()=>{
+ const r=arrowSeekRig();
+ try{
+  act(()=>r.hook.result.current.playFile());await r.waitCalls(1);r.publish({positionSeconds:2});
+  act(()=>r.hook.result.current.toggle());
+  await waitFor(()=>expect(r.hook.result.current.status.state).toBe('paused'));
+  const held=r.hold();act(()=>r.hook.result.current.setRate('half'));await r.waitCalls(2);
+  act(()=>r.hook.result.current.setCue(r.s.active,r.id,8));
+  await act(async()=>held.reject({code:'DeviceFailed',message:'rate change rejected',retryable:true}));
+  expect(r.hook.result.current.error?.message).toBe('rate change rejected');
+  act(()=>r.hook.result.current.retry());await r.waitCalls(3);
+  expect(r.last()).toMatchObject({rate:'half',seekSeconds:null,play:false});
+  act(()=>r.hook.result.current.toggle());await r.waitCalls(4);
+  expect(r.last()).toMatchObject({rate:'half',seekSeconds:8,play:true});
+ }finally{r.dispose();}
+});
+
+it('keeps an existing cue as the next start when changing rate while paused',async()=>{
+ const r=arrowSeekRig();
+ try{
+  act(()=>r.hook.result.current.playFile());await r.waitCalls(1);r.publish({positionSeconds:2});
+  act(()=>r.hook.result.current.toggle());
+  await waitFor(()=>expect(r.hook.result.current.status.state).toBe('paused'));
+  act(()=>{r.hook.result.current.setCue(r.s.active,r.id,8);r.hook.result.current.setRate('half');});await r.waitCalls(2);
+  expect(r.last()).toMatchObject({rate:'half',seekSeconds:null,play:false});
+  act(()=>r.hook.result.current.toggle());await r.waitCalls(3);
+  expect(r.last()).toMatchObject({rate:'half',seekSeconds:8,play:true});
+ }finally{r.dispose();}
+});
+
+it('keeps a paused explicit file outside the active selection when changing rate after a cue',async()=>{
+ const region={...fixture.annotations[0].region,startSeconds:3,endSeconds:7},r=arrowSeekRig(region);
+ try{
+  act(()=>r.hook.result.current.playFile());await r.waitCalls(1);r.publish({positionSeconds:2});
+  act(()=>r.hook.result.current.toggle());
+  await waitFor(()=>expect(r.hook.result.current.status.state).toBe('paused'));
+  act(()=>{r.hook.result.current.setCue(r.s.active,r.id,8);r.hook.result.current.setRate('half');});
+  await r.waitCalls(2);
+  expect(r.last()).toMatchObject({rate:'half',mode:{mode:'processed'},seekSeconds:null,play:false});
+  expect(r.hook.result.current.status).toMatchObject({state:'paused',positionSeconds:2});
+ }finally{r.dispose();}
+});
+
+it('resumes from a new explicit seek after a cue during a paused rate change',async()=>{
+ const r=arrowSeekRig();
+ try{
+  act(()=>r.hook.result.current.playFile());await r.waitCalls(1);r.publish({positionSeconds:2});
+  act(()=>r.hook.result.current.toggle());
+  await waitFor(()=>expect(r.hook.result.current.status.state).toBe('paused'));
+  const held=r.hold();act(()=>r.hook.result.current.setRate('half'));await r.waitCalls(2);
+  act(()=>{r.hook.result.current.setCue(r.s.active,r.id,8);r.hook.result.current.seek(6);});
+  await act(async()=>held.release());await r.waitCalls(3);
+  expect(r.last()).toMatchObject({rate:'half',seekSeconds:6,play:false});
+  act(()=>r.hook.result.current.toggle());await r.waitCalls(4);
+  expect(r.last()).toMatchObject({rate:'half',seekSeconds:null,play:true});
+  expect(r.hook.result.current.status.positionSeconds).toBe(6);
+ }finally{r.dispose();}
+});
+
+it('discards a failed rate seek target when a cue is set before retry',async()=>{
+ const r=arrowSeekRig();
+ try{
+  act(()=>r.hook.result.current.playFile());await r.waitCalls(1);r.publish({positionSeconds:2});
+  act(()=>r.hook.result.current.toggle());
+  await waitFor(()=>expect(r.hook.result.current.status.state).toBe('paused'));
+  const held=r.hold();act(()=>r.hook.result.current.update({volume:.5}));await r.waitCalls(2);
+  const failed=r.hold();
+  act(()=>{r.hook.result.current.seek(6);r.hook.result.current.setRate('half');});
+  await act(async()=>held.release());await r.waitCalls(3);
+  expect(r.last()).toMatchObject({rate:'half',seekSeconds:6,play:false});
+  await act(async()=>failed.reject({code:'DeviceFailed',message:'rate seek rejected',retryable:true}));
+  act(()=>r.hook.result.current.setCue(r.s.active,r.id,8));
+  act(()=>r.hook.result.current.retry());await r.waitCalls(4);
+  expect(r.last()).toMatchObject({rate:'half',seekSeconds:null,play:false});
+  expect(r.hook.result.current.status.positionSeconds).toBe(2);
+ }finally{r.dispose();}
+});
+
+it('retries in the parked file scope when a cue replaces a failed selection seek',async()=>{
+ const region={...fixture.annotations[0].region,startSeconds:3,endSeconds:7},r=arrowSeekRig(region);
+ try{
+  act(()=>r.hook.result.current.playFile());await r.waitCalls(1);r.publish({positionSeconds:2});
+  act(()=>r.hook.result.current.toggle());
+  await waitFor(()=>expect(r.hook.result.current.status.state).toBe('paused'));
+  const held=r.hold();act(()=>r.hook.result.current.update({volume:.5}));await r.waitCalls(2);
+  const failed=r.hold();
+  act(()=>{
+   r.hook.result.current.setCue(r.s.active,r.id,8);
+   r.hook.result.current.seek(6);
+   r.hook.result.current.setRate('half');
+  });
+  await act(async()=>held.release());await r.waitCalls(3);
+  expect(r.last()).toMatchObject({rate:'half',mode:{mode:'selection',region},seekSeconds:6,play:false});
+  await act(async()=>failed.reject({code:'DeviceFailed',message:'rate seek rejected',retryable:true}));
+  act(()=>r.hook.result.current.setCue(r.s.active,r.id,9));
+  act(()=>r.hook.result.current.retry());await r.waitCalls(4);
+  expect(r.last()).toMatchObject({rate:'half',mode:{mode:'processed'},seekSeconds:null,play:false});
+  expect(r.hook.result.current.status.positionSeconds).toBe(2);
+ }finally{r.dispose();}
+});
+
+it('keeps the paused rate request when a cue replaces its queued seek',async()=>{
+ const r=arrowSeekRig();
+ try{
+  act(()=>r.hook.result.current.playFile());await r.waitCalls(1);r.publish({positionSeconds:2});
+  const held=r.hold();act(()=>r.hook.result.current.update({volume:.5}));await r.waitCalls(2);
+  act(()=>{
+   r.hook.result.current.seek(6);
+   r.hook.result.current.toggle();
+   r.hook.result.current.setRate('half');
+   r.hook.result.current.setCue(r.s.active,r.id,8);
+  });
+  await act(async()=>held.release());
+  expect(r.api.configure).toHaveBeenCalledTimes(3);
+  expect(r.last()).toMatchObject({rate:'half',seekSeconds:null,play:false});
+  expect(r.hook.result.current.status.positionSeconds).toBe(2);
+  act(()=>r.hook.result.current.toggle());await r.waitCalls(4);
+  expect(r.last()).toMatchObject({rate:'half',seekSeconds:8,play:true});
+ }finally{r.dispose();}
+});
+
+it('preserves explicit Play when a queued rate change supersedes it',async()=>{
+ const r=arrowSeekRig();
+ try{
+  act(()=>r.hook.result.current.playFile());await r.waitCalls(1);r.publish({positionSeconds:2});
+  act(()=>r.hook.result.current.toggle());
+  await waitFor(()=>expect(r.hook.result.current.status.state).toBe('paused'));
+  act(()=>{r.hook.result.current.toggle();r.hook.result.current.setRate('half');});
+  await r.waitCalls(2);
+  expect(r.last()).toMatchObject({rate:'half',seekSeconds:null,play:true});
+  expect(r.last()).not.toHaveProperty('preserveEnd');
+ }finally{r.dispose();}
+});
+
+it('preserves rate across sources but drops stale positions and resets rate on a new project session',async()=>{
+ const r=arrowSeekRig(),replacement=activeProject(),other={...r.doc.media[0],id:'22222222-2222-4222-8222-222222222222'};
+ try{
+  r.doc.media.push(other);r.hook.rerender({owner:r.s.active,selection:undefined});
+  const held=r.hold();act(()=>r.hook.result.current.playFrom(r.s.active,r.id,8));await r.waitCalls(1);
+  act(()=>{r.hook.result.current.setRate('half');r.hook.result.current.selectSource(other.id);r.hook.result.current.toggle();});
+  await act(async()=>held.release());await r.waitCalls(2);
+  expect(r.last()).toMatchObject({mediaId:other.id,rate:'half',seekSeconds:0,play:true});
+  const pending=r.hold();act(()=>r.hook.result.current.setRate('normal'));await r.waitCalls(3);
+  const retired=r.hook.result.current;act(()=>retired.setRate('half'));
+  r.hook.rerender({owner:replacement.active,selection:undefined});
+  act(()=>{retired.setRate('half');r.hook.result.current.toggle();});
+  await act(async()=>pending.release());await r.waitCalls(4);
+  expect(r.hook.result.current.rate).toBe('normal');
+  expect(r.last()).toMatchObject({mediaId:r.id,rate:'normal',seekSeconds:0,play:true});
+ }finally{r.dispose();replacement.active.lifecycle.dispose();}
+});
+
+it.each(['rejection','worker error'] as const)('surfaces a paused rate change %s and retries its rate, range and position',async failure=>{
+ const region={...fixture.annotations[0].region,startSeconds:3,endSeconds:7},r=arrowSeekRig();
+ try{
+  act(()=>r.hook.result.current.playSelection(region,'original'));await r.waitCalls(1);
+  r.publish({positionSeconds:4.25});act(()=>r.hook.result.current.toggle());
+  await waitFor(()=>expect(r.hook.result.current.status.state).toBe('paused'));
+  const held=r.hold();act(()=>r.hook.result.current.setRate('half'));await r.waitCalls(2);
+  const error={code:'DeviceFailed',message:'half-speed render failed',retryable:true} as const;
+  if(failure==='rejection'){await act(async()=>held.reject(error));r.advance(5);}
+  else{await act(async()=>held.release());r.publish({state:'error',error,positionSeconds:4.75});}
+  expect(r.hook.result.current.error).toEqual(error);
+  act(()=>r.hook.result.current.retry());await r.waitCalls(3);
+  expect(r.last()).toMatchObject({rate:'half',mode:{mode:'selection',selectionSource:'original',region},seekSeconds:failure==='rejection'?null:4.75,play:false});
+  expect(r.hook.result.current.status.positionSeconds).toBe(failure==='rejection'?5:4.75);
+  expect(r.hook.result.current.error).toBeNull();
+ }finally{r.dispose();}
+});
+
+it('reports a half-rate request acknowledged at normal speed and retries the selected rate',async()=>{
+ const r=arrowSeekRig();
+ try{
+  act(()=>r.hook.result.current.setRate('half'));
+  r.api.configure.mockResolvedValueOnce({...emptyPlayback,generation:2,mediaId:r.id,projectId:r.doc.projectId,state:'buffering'});
+  act(()=>r.hook.result.current.playFile());await r.waitCalls(1);
+  expect(r.hook.result.current.error?.message).toBe('原生播放未应用所选倍速');
+  r.publish({generation:2,projectId:r.doc.projectId,mediaId:r.id,state:'playing',positionSeconds:3});
+  expect(r.hook.result.current.status).toMatchObject({state:'error',positionSeconds:0});
+  act(()=>r.hook.result.current.retry());await r.waitCalls(2);
+  expect(r.last()).toMatchObject({rate:'half',play:true});
+  expect(r.hook.result.current.status.rate).toBe('half');
+ }finally{r.dispose();}
+});
+
+it('releases the background guard if the prior stream ends after a rejected rate change',async()=>{
+ const r=arrowSeekRig();
+ try{
+  act(()=>r.hook.result.current.playFile());await r.waitCalls(1);r.publish({positionSeconds:4.25});
+  const held=r.hold();act(()=>r.hook.result.current.setRate('half'));await r.waitCalls(2);
+  await act(async()=>held.reject({code:'DeviceFailed',message:'half-speed configure rejected',retryable:true}));
+  expect(r.s.active.lifecycle.allowsBackgroundTransition).toBe(false);
+  r.publish({state:'ended',positionSeconds:10});
+  expect(r.s.active.lifecycle.allowsBackgroundTransition).toBe(true);
+  expect(r.hook.result.current.status).toMatchObject({state:'error',positionSeconds:4.25});
+  act(()=>r.hook.result.current.retry());await r.waitCalls(3);
+  expect(r.last()).toMatchObject({rate:'half',seekSeconds:null,play:true});
+ }finally{r.dispose();}
 });

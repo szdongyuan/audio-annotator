@@ -3,13 +3,15 @@ mod import;
 mod limits;
 mod manifest;
 mod path_plan;
+mod wav_output;
 use crate::error::{AppError, ErrorCode};
 pub use export::{
     export_annotations, export_annotations_controlled, export_annotations_with_plan, export_bundle,
     export_bundle_controlled, export_bundle_with_plan,
 };
 pub use import::{import_exchange, ImportedProject};
-pub use limits::Limits;
+pub use wav_output::WavExportDirectory;
+pub use limits::{safe_file_name, Limits};
 pub use manifest::Manifest;
 pub use path_plan::{
     capture_organization, root_organization, ExportPathPlan, PathChange, SharedSourceAuthority,

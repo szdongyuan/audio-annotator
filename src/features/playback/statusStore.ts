@@ -1,7 +1,7 @@
 import {useSyncExternalStore} from 'react';
 import {emptyPlayback, type PlaybackStatus} from '../../bridge/playback';
 
-const controlFields=['generation','projectId','mediaId','state','startSeconds','firstSeconds','endSeconds','deviceName','deviceRate','deviceChannels','error'] as const;
+const controlFields=['generation','projectId','mediaId','state','rate','startSeconds','firstSeconds','endSeconds','deviceName','deviceRate','deviceChannels','error'] as const;
 export const samePlaybackControl=(a:PlaybackStatus,b:PlaybackStatus)=>controlFields.every(key=>a[key]===b[key]);
 
 /** Progress has a narrow subscription; transport/owner changes still render the workspace. */

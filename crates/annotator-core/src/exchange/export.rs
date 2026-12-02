@@ -1,16 +1,19 @@
 use super::{io, limit, zip_error, ExportPathPlan, Limits, Manifest};
 use crate::{
+    collaboration::atomic,
     error::{AppError, ErrorCode, Result},
-    media::identity::{check_cancel, fingerprint, SourceStamp},
+    media::identity::{check_cancel, document_source_path, fingerprint, SourceStamp},
     model::ProjectDocument,
 };
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::atomic::AtomicBool,
 };
+#[cfg(any(test, not(windows)))]
+use std::fs;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 
 pub(crate) fn encode(
@@ -43,13 +46,43 @@ pub(crate) fn encode(
     serde_json::to_writer_pretty(&mut output, &manifest).map_err(|_| limit())?;
     Ok(output.bytes)
 }
-struct TemporaryFile(PathBuf);
+struct TemporaryFile {
+    path: PathBuf,
+    identity: String,
+}
 impl Drop for TemporaryFile {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        // Failed publication may leave our own file, or another writer may
+        // have replaced the staging name. Never clean up that replacement.
+        if let Ok(file) = atomic::cleanup_handle(&self.path) {
+            if self.verify(&file).is_ok() {
+                let _ = atomic::unlink_held(&self.path, &file);
+            }
+        }
     }
 }
-fn publish_controlled<Guard>(
+impl TemporaryFile {
+    fn create(directory: &Path) -> Result<(Self, File)> {
+        let path = directory.join(format!(".exchange-{}.tmp", uuid::Uuid::new_v4()));
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(io)?;
+        let identity = atomic::file_identity(&file)?;
+        Ok((Self { path, identity }, file))
+    }
+
+    fn verify(&self, file: &File) -> Result<()> {
+        if atomic::file_identity(file)? != self.identity {
+            return Err(AppError::new(ErrorCode::SaveFailed, "导出临时文件已改变，请重试"));
+        }
+        Ok(())
+    }
+}
+
+/// Stream to a temporary file in the same directory and publish without replacing a target.
+fn publish_file_controlled<Guard>(
     target: &Path,
     cancel: &AtomicBool,
     write: impl FnOnce(File) -> Result<()>,
@@ -70,17 +103,15 @@ fn publish_controlled<Guard>(
             "目标已存在，请选择新的文件名；不会覆盖现有文件",
         ));
     }
-    let temp = TemporaryFile(parent.join(format!(".exchange-{}.tmp", uuid::Uuid::new_v4())));
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp.0)
-        .map_err(io)?;
+    let (temp, file) = TemporaryFile::create(&parent)?;
     write(file)?;
     check_cancel(cancel)?;
     let _guard = before_publish()?;
     check_cancel(cancel)?;
-    publish_no_replace(&temp.0, &target).map_err(io)?;
+    let staged = File::open(&temp.path).map_err(io)?;
+    temp.verify(&staged)?;
+    drop(staged);
+    publish_no_replace(&temp.path, &target).map_err(io)?;
     Ok(())
 }
 #[cfg(test)]
@@ -89,7 +120,7 @@ fn publish(
     cancel: &AtomicBool,
     write: impl FnOnce(File) -> Result<()>,
 ) -> Result<()> {
-    publish_controlled(target, cancel, write, || Ok(()))
+    publish_file_controlled(target, cancel, write, || Ok(()))
 }
 #[cfg(windows)]
 fn publish_no_replace(source: &Path, target: &Path) -> std::io::Result<()> {
@@ -146,7 +177,7 @@ pub fn export_annotations_controlled<Guard>(
         return Err(super::invalid("Expected annotation plan"));
     }
     let bytes = encode(doc, plan, limits)?;
-    publish_controlled(
+    publish_file_controlled(
         target,
         cancel,
         |mut file| {
@@ -203,7 +234,7 @@ pub fn export_bundle_controlled<Guard>(
     if total > limits.total_bytes {
         return Err(limit());
     }
-    publish_controlled(
+    publish_file_controlled(
         target,
         cancel,
         |file| {
@@ -223,12 +254,7 @@ pub fn export_bundle_controlled<Guard>(
             }
             for media in &doc.media {
                 check_cancel(cancel)?;
-                let source = Path::new(&media.source_ref);
-                let source = if source.is_absolute() {
-                    source.to_path_buf()
-                } else {
-                    root.join(source)
-                };
+                let source = document_source_path(root, &media.source_ref);
                 let stamp = SourceStamp::read(&source)?;
                 if stamp.bytes > limits.media_bytes {
                     return Err(limit());
@@ -292,7 +318,7 @@ mod tests {
         fs::create_dir(&root).unwrap();
         let target = root.join("copy.json");
         let cancel = AtomicBool::new(false);
-        let failure = publish_controlled(
+        let failure = publish_file_controlled(
             &target,
             &cancel,
             |mut file| {
@@ -305,7 +331,7 @@ mod tests {
         assert_eq!(failure.code, ErrorCode::RevisionConflict);
         assert_eq!(failure.message, "source retired");
         assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
-        let failure = publish_controlled(
+        let failure = publish_file_controlled(
             &target,
             &cancel,
             |mut file| {

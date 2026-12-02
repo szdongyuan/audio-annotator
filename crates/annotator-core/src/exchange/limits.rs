@@ -1,5 +1,5 @@
 use super::{invalid, io, limit};
-use crate::error::Result;
+use crate::error::{AppError, Result};
 use std::{
     collections::HashSet,
     fs::File,
@@ -33,20 +33,33 @@ pub fn safe_path(name: &str) -> Result<()> {
         return Err(invalid("禁止绝对路径、反斜线或过长 ZIP 路径"));
     }
     for part in path.split('/') {
-        if part.is_empty()
-            || part == "."
-            || part == ".."
-            || part.ends_with(['.', ' '])
-            || part
-                .chars()
-                .any(|c| c.is_control() || "<>\"|?*".contains(c))
-            || super::path_plan::reserved(part)
-        {
+        if !windows_component(part) {
             return Err(invalid("禁止不安全的 Windows 文件名"));
         }
     }
     Ok(())
 }
+fn windows_component(name: &str) -> bool {
+    !name.is_empty()
+        && !name.ends_with(['.', ' '])
+        && !name.chars().any(|c| c.is_control() || "<>\"|?*".contains(c))
+        && !super::path_plan::reserved(name)
+}
+
+/// Validate one Windows-safe output basename, independent of archive limits.
+pub fn safe_file_name(name: &str) -> Result<()> {
+    let stem = name.split('.').next().unwrap_or_default().trim_end_matches(' ');
+    if name.len() > 255 && cfg!(not(windows))
+        || name.encode_utf16().count() > 255
+        || name.contains(['/', '\\', ':'])
+        || !windows_component(name)
+        || super::path_plan::reserved(stem)
+    {
+        return Err(AppError::invalid("禁止不安全或过长的文件名"));
+    }
+    Ok(())
+}
+
 fn u16le(b: &[u8]) -> u64 {
     u16::from_le_bytes(b[..2].try_into().unwrap()) as u64
 }

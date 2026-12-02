@@ -254,31 +254,33 @@ pub(crate) fn cleanup_handle(path: &Path) -> Result<File> {
 pub(crate) fn unlink_held(path: &Path, file: &File) -> Result<()> {
     verify_lock_path(path, file)?;
     #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Storage::FileSystem::{
-            FileDispositionInfo, SetFileInformationByHandle, FILE_DISPOSITION_INFO,
-        };
-        let info = FILE_DISPOSITION_INFO { DeleteFile: true };
-        // Deletes this exact held object. No pathname lookup can select a substitute.
-        if unsafe {
-            SetFileInformationByHandle(
-                file.as_raw_handle(),
-                FileDispositionInfo,
-                &info as *const _ as *const _,
-                std::mem::size_of_val(&info) as u32,
-            )
-        } == 0
-        {
-            return Err(io(std::io::Error::last_os_error()));
-        }
-        Ok(())
-    }
+    return mark_held_for_deletion(file).map_err(io);
     #[cfg(not(windows))]
-    {
-        fs::remove_file(path).map_err(io)
-    }
+    fs::remove_file(path).map_err(io)
 }
+
+#[cfg(windows)]
+pub(crate) fn mark_held_for_deletion(file: &File) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileDispositionInfo, SetFileInformationByHandle, FILE_DISPOSITION_INFO,
+    };
+    let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // The handle names the exact file to remove when it closes.
+    if unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfo,
+            &info as *const _ as *const _,
+            std::mem::size_of_val(&info) as u32,
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 fn check(
     fault: Option<PublishFault>,
     point: PublishFault,
@@ -496,6 +498,58 @@ try {
         fs::remove_dir(&junction).unwrap();
         fs::remove_dir_all(&root).unwrap();
     }
+}
+
+pub(crate) fn read_shared_lock(path: &Path) -> Result<Option<File>> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x00200000).share_mode(0x1 | 0x2);
+    }
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(io(error)),
+    };
+    let metadata = file.metadata().map_err(io)?;
+    require(metadata.is_file() && !is_link(&metadata), "Invalid catalog commit lock")?;
+    file.try_lock_shared().map_err(|_| {
+        let mut error = AppError::new(ErrorCode::ProjectLocked, "共享项目正在更新，请重试 WAV 导出");
+        error.retryable = true;
+        error
+    })?;
+    verify_lock_path(path, &file)?;
+    Ok(Some(file))
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct ReadStamp(String, u64, std::time::SystemTime);
+
+pub(crate) fn read_stamp(path: &Path) -> Result<Option<ReadStamp>> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x00200000);
+    }
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(io(error)),
+    };
+    let metadata = file.metadata().map_err(io)?;
+    require(
+        metadata.is_file() && !is_link(&metadata),
+        "Invalid catalog metadata file",
+    )?;
+    Ok(Some(ReadStamp(
+        file_identity(&file)?,
+        metadata.len(),
+        metadata.modified().map_err(io)?,
+    )))
 }
 
 pub(crate) fn short_lock(path: &Path) -> Result<File> {

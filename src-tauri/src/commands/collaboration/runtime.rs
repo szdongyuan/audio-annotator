@@ -79,6 +79,7 @@ impl Default for Service {
 }
 pub struct Runtime {
     pub nonce: String,
+    pub(crate) wav_export: Arc<crate::commands::wav_export::PreviewSigner>,
     pub repo: Option<Arc<CollaborationRepository>>,
     pub layers: Option<RememberedLayers>,
     pub error: Option<AppError>,
@@ -92,6 +93,7 @@ impl Default for Runtime {
     fn default() -> Self {
         Self {
             nonce: uuid::Uuid::new_v4().to_string(),
+            wav_export: Arc::default(),
             repo: None,
             layers: None,
             error: None,
