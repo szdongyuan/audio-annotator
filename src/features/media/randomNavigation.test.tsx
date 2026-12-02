@@ -1,3 +1,4 @@
+import { chooseFlatScope } from './folderPicker.testSupport';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { useState, type ComponentProps } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -150,7 +151,7 @@ it('keeps both random candidates and arrows within flat scope', () => {
   const media = files(), { controller, child } = organization(media), ui = setup(media, { organization: controller, selectedId: media[1].id });
   fireEvent.click(screen.getByTitle('父目录'));
   fireEvent.change(screen.getByLabelText('音频显示方式'), { target: { value: 'flat' } });
-  fireEvent.change(screen.getByLabelText('平铺显示范围'), { target: { value: child } });
+  chooseFlatScope('父目录/子目录');
   press('r');
   expect(ui.select).not.toHaveBeenCalled();
   expect(screen.getByRole('status')).toHaveTextContent('没有其他未分类音频');
@@ -158,7 +159,7 @@ it('keeps both random candidates and arrows within flat scope', () => {
   expect(ui.select).not.toHaveBeenCalled();
   expect(screen.getByLabelText('平铺显示范围')).toHaveValue(child);
   expect(controller.selectedFolderId).not.toBeNull();
-  fireEvent.change(screen.getByLabelText('平铺显示范围'), { target: { value: '' } });
+  chooseFlatScope();
   vi.mocked(Math.random).mockReturnValue(0);
   press('r');
   expect(ui.select).toHaveBeenLastCalledWith(media[2].id, 'random');

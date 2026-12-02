@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { start, Key } from './harness.mjs';
-import { newProject, importDirect, folder, snapshot, organization, status, wav, hash } from './workspace-helpers.mjs';
+import { newProject, importDirect, folder, snapshot, organization, status, wav, hash, chooseFlatScope, chooseMoveFolder } from './workspace-helpers.mjs';
 import { read } from './identity-helpers.mjs';
 
 const exe = process.env.ANNOTATOR_WORKSPACE_EXE;
@@ -227,7 +227,7 @@ try {
   await key(Key.ARROW_DOWN);
   await selected('depth-three-with-a-long-name.wav');
   assert.equal(await (await h.element('[aria-label="平铺显示范围"]')).getAttribute('value'), deepFolder);
-  await h.select('平铺显示范围', '全部音频');
+  await chooseFlatScope(h, null);
   await h.click(row('depth-three-with-a-long-name.wav'));
   await key(Key.ARROW_UP);
   await selected('second.wav');
@@ -248,7 +248,7 @@ try {
   await h.label('列表排序'); await h.label('按路径升序');
   assert.deepEqual(await flatNames(), flatGeometry.map(r => r.name));
   check('Filename sorting crosses directories, controls arrow order, and switches back to path sorting');
-  await h.select('平铺显示范围', 'B/B leaf/B deep（含子目录）');
+  await chooseFlatScope(h, 'B/B leaf/B deep');
   await h.label('多选音频'); await h.label('全选筛选结果');
   assert.match(await h.evaluate("return document.querySelector('.media-batch-actions').textContent"), /已选 1/);
   await h.select('音频显示方式', '目录树');
@@ -264,6 +264,22 @@ try {
   for (const media of afterDisplay.media) assert.equal(hash(await fs.readFile(path.join(project, media.sourceRef))), displayHashes.get(media.id));
   await h.screenshot('flat-scope-focus-geometry');
   check('Flat arrows follow path and filename order within scope; focus/scroll, geometry and multiselect preserve import selection, tree expansion, organization and audio bytes');
+
+  await chooseFlatScope(h, null);
+  await h.label('多选音频');
+  const batchNames = ['depth-one.wav', 'second.wav'];
+  for (const name of batchNames) await h.label(`选择音频 · ${name}`);
+  await h.context(row('second.wav'));
+  await h.label('移动到文件夹…');
+  await h.until("document.activeElement?.getAttribute('aria-label') === '搜索目标文件夹'", 'move picker focuses search');
+  assert.deepEqual(await organization(h), beforeOrganization);
+  await chooseMoveFolder(h, 'B/B leaf/B deep');
+  const moved = await organization(h);
+  const selectedIds = beforeDisplay.media.filter(media => batchNames.includes(media.displayName)).map(media => media.id);
+  assert.equal(selectedIds.length, 2);
+  assert.ok(selectedIds.every(id => moved.media.find(media => media.mediaId === id)?.folderId === deepFolder));
+  assert.equal(moved.revision, beforeOrganization.revision + 1);
+  check('Right-clicking a checked row searches for a nested destination and moves the batch in one organization revision');
   report.passed = true;
 } catch (error) {
   report.error = error.stack;

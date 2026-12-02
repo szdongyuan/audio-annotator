@@ -182,8 +182,16 @@ export function useTreeMove(options: Options) {
     };
     const canRetry = (options.retryAllowed ?? options.enabled) && options.authorized && !admissionClosed && !options.organization?.pending && !options.recycle?.pending && !options.recycle?.purge.pending;
     const retryReason = !options.authorized || admissionClosed ? '项目暂不可编辑，请恢复后重试。' : !canRetry ? options.retryUnavailableReason ?? '请等待当前音频或回收站操作完成后重试。' : '';
+    const moveBatch = (ids: string[], target: string | null, revision: number) => {
+        const { organization: owner, recycle, lifecycle } = current.current;
+        if (!canRetry || review || !owner?.snapshot || !recycle?.snapshot
+            || !active(owner, recycle, lifecycle)) return false;
+        current.current.onStart?.();
+        void submit(owner, recycle, lifecycle, ids, target, revision);
+        return true;
+    };
     return {
-        feedback, notice, review, canRetry, retryReason, admissionClosed, down, move, up, cancel: (event: PointerEvent<HTMLButtonElement>) => { if (gesture.current?.pointerId === event.pointerId) release(); },
+        feedback, notice, review, canRetry, retryReason, admissionClosed, down, move, up, moveBatch, cancel: (event: PointerEvent<HTMLButtonElement>) => { if (gesture.current?.pointerId === event.pointerId) release(); },
         consumeClick: () => { if (!suppress.current) return false; suppress.current = false; return true; },
         refreshReview: () => { if (review) { current.current.onReviewAction?.(); void refreshReview(review); } }, retry,
         dismissReview: () => { request.current++; retireReads(); setReview(null); },

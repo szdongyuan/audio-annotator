@@ -1,3 +1,4 @@
+import { chooseFlatScope } from './folderPicker.testSupport';
 import { StrictMode, useState } from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -19,7 +20,6 @@ function controller(projectId = fixture.projectId, nonce = '11111111-1111-4111-8
 }
 const props = { media: files, annotations: [], statuses: [], selectedId: null, disabled: false, onSelect: vi.fn(), onImport: vi.fn(), onRelink: vi.fn() };
 const mode = (value: string) => fireEvent.change(screen.getByLabelText('音频显示方式'), { target: { value } });
-const scope = (value: string) => fireEvent.change(screen.getByLabelText('平铺显示范围'), { target: { value } });
 const rows = () => [...document.querySelectorAll('.media-select')].map(row => row.getAttribute('data-media-id'));
 const sort = (label: string) => {
   fireEvent.click(screen.getByLabelText('列表排序'));
@@ -110,7 +110,7 @@ it('flattens selected directory descendants and all audio without changing organ
   mode('flat');
   expect(rows()).toEqual(files.slice(0, 2).map(m => m.id));
   expect(document.querySelector('.media-folder')).toBeNull();
-  scope('');
+  chooseFlatScope();
   expect(rows()).toEqual(files.map(m => m.id));
   expect(c.selectedFolderId).toBe(a);
   expect(JSON.stringify({ organization: c.snapshot, media: files })).toBe(before);
@@ -266,7 +266,7 @@ it('retains tree expansion and local mode/scope through remount and same-owner r
   const c = controller(), ui = render(<MediaList {...props} organization={c} actorId={actor} />);
   fireEvent.click(screen.getByLabelText('展开文件夹 · B'));
   fireEvent.click(screen.getByTitle('A'));
-  mode('flat'); scope(b);
+  mode('flat'); chooseFlatScope('B');
   ui.rerender(<MediaList {...props} organization={controller(fixture.projectId, 'adopted')} actorId={actor} />);
   expect(screen.getByLabelText('音频显示方式')).toHaveValue('flat');
   expect(screen.getByLabelText('平铺显示范围')).toHaveValue(b);
@@ -373,7 +373,7 @@ it('follows flat sort within the current scope and focuses the next row', async 
   fireEvent.keyDown(screen.getByRole('button', { name: files[1].displayName }), { key: 'ArrowDown' });
   expect(screen.getByLabelText('平铺显示范围')).toHaveValue(a);
   expect(screen.queryByRole('button', { name: files[2].displayName })).toBeNull();
-  scope('');
+  chooseFlatScope();
   fireEvent.keyDown(screen.getByRole('button', { name: files[1].displayName }), { key: 'ArrowDown' });
   const target = screen.getByRole('button', { name: files[2].displayName });
   expect(screen.getByLabelText('平铺显示范围')).toHaveValue('');

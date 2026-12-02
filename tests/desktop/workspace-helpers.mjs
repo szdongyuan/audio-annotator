@@ -18,11 +18,26 @@ export async function waitMasked(h){await expectDocument(h,d=>d.edits.some(e=>e.
 export async function waitNoMasks(h){await expectDocument(h,d=>!d.edits.some(e=>e.operation.type==='mask'),'native masks removed');assert.equal(await h.evaluate("return document.querySelectorAll('.mask-rect').length"),0);}
 export async function newProject(h){await h.menu('新建项目');await h.until("document.querySelector('.project-identity')?.textContent.match(/已保存|已存本机/)");}
 export async function importDirect(h,count){await h.clickText('导入音频');await h.until("document.querySelector('.import-progress')?.textContent.includes('导入完成')");await h.clickText('关闭导入结果');await expectDocument(h,d=>d.media.length===count,'direct import count');}
-export async function acceptFolderDialog(h){await h.clickText('确认');await h.until("!document.querySelector('.source-import-dialog')||document.querySelector('.source-import-dialog [role=alert]')");if(await h.evaluate("return !!document.querySelector('.source-import-dialog [role=alert]')")){assert.match(await h.evaluate("return document.querySelector('.source-import-dialog [role=alert]').textContent"),/保留输入/);await h.clickText('核对并重试');}await h.until("!document.querySelector('.source-import-dialog')");}
+export async function acceptFolderDialog(h,label='确认'){await h.clickText(label);await h.until("!document.querySelector('.source-import-dialog')||document.querySelector('.source-import-dialog [role=alert]')");if(await h.evaluate("return !!document.querySelector('.source-import-dialog [role=alert]')")){assert.match(await h.evaluate("return document.querySelector('.source-import-dialog [role=alert]').textContent"),/保留输入/);await h.clickText('核对并重试');}await h.until("!document.querySelector('.source-import-dialog')");}
 export async function folder(h,name,parent=null){await h.label(parent?`文件夹操作 · ${parent}`:'根目录操作');await h.label('新建子文件夹…');await h.input('文件夹名称',name);await acceptFolderDialog(h);return (await organization(h)).folders.find(f=>f.name===name);}
 export async function folderAction(h,name,action){await h.label(`文件夹操作 · ${name}`);await h.label(action);}
 export async function renameFolder(h,name,newName){await folderAction(h,name,'重命名文件夹…');await h.input('文件夹名称',newName);await acceptFolderDialog(h);}
-export async function moveMedia(h,name,target){await h.selectMedia(name);await h.context(`.media-select[aria-label=${JSON.stringify(name)}]`);await h.label('移动到文件夹…');await h.select('移动目标文件夹',target);await acceptFolderDialog(h);}
+async function pickDirectory(h, label, target) {
+  if (!target) return h.click('.folder-picker [data-folder-choice=""]');
+  await h.input(label, target);
+  const choice = `.folder-picker-choice[aria-label=${JSON.stringify(target)}]`;
+  await h.until(`document.querySelector(${JSON.stringify(choice)})`, `matching folder: ${target}`);
+  await h.click(choice);
+}
+export async function chooseFlatScope(h, target) {
+  await h.label('平铺显示范围');
+  await pickDirectory(h, '搜索平铺范围', target);
+}
+export async function chooseMoveFolder(h, target) {
+  await pickDirectory(h, '搜索目标文件夹', target);
+  await acceptFolderDialog(h, '移动');
+}
+export async function moveMedia(h,name,target){await h.selectMedia(name);await h.context(`.media-select[aria-label=${JSON.stringify(name)}]`);await h.label('移动到文件夹…');await chooseMoveFolder(h,target);}
 export async function addCategory(h,name){await h.menu('类别管理','标注');await h.input('类别名称',name);await h.clickText('添加类别');await expectDocument(h,d=>d.categories.some(c=>c.name===name),'category creation');}
 export async function toggleLabels(h,selector,submenu,names){await h.click(selector);await h.label(submenu);for(const n of names){await h.label(n);await wait(80);}await escape(h);await escape(h);}
 export async function bitmap(h){await h.until("!document.querySelector('.tile-status')");await wait(200);return h.evaluate("return [...document.querySelectorAll('canvas')].map(c=>{const a=c.getContext('2d').getImageData(0,0,c.width,c.height).data;let hash=2166136261;for(const x of a)hash=Math.imul(hash^x,16777619);return {hash:hash>>>0,width:c.width,height:c.height};})");}

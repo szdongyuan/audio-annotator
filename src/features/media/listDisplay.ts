@@ -8,6 +8,8 @@ export interface ListDisplay {
   flattenedFolders?: string[];
   sortBy?: 'path' | 'filename';
   folderSort?: 'asc' | 'desc';
+  recentScopeFolders?: string[];
+  recentMoveFolders?: string[];
 }
 type LocalStorage = Pick<Storage, 'getItem' | 'setItem'>;
 interface Entry extends ListDisplay { projectId: string; actorId: string | null }
@@ -18,8 +20,13 @@ function sanitize(v: unknown): ListDisplay | null {
   if (!object(v) || v.mode !== 'tree' && v.mode !== 'flat' || v.scope !== null && !uuid(v.scope) || !Array.isArray(v.expanded)) return null;
   const { folderSort, sortBy } = v;
   const flattenedFolders = Array.isArray(v.flattenedFolders) ? [...new Set(v.flattenedFolders.slice(0, 512).filter(uuid))] : [];
+  const recent = (ids: unknown) => Array.isArray(ids) ? [...new Set(ids.slice(0, 4).filter(uuid))] : [];
+  const recentScopeFolders = recent(v.recentScopeFolders);
+  const recentMoveFolders = recent(v.recentMoveFolders);
   return { mode: v.mode, scope: v.scope as string | null, expanded: [...new Set(v.expanded.slice(0, 512).filter(uuid))],
     ...(flattenedFolders.length ? { flattenedFolders } : {}),
+    ...(recentScopeFolders.length ? { recentScopeFolders } : {}),
+    ...(recentMoveFolders.length ? { recentMoveFolders } : {}),
     ...(sortBy === 'path' || sortBy === 'filename' ? { sortBy } : {}),
     ...(folderSort === 'asc' || folderSort === 'desc' ? { folderSort } : {}) };
 }

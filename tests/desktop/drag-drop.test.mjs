@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { start, Key } from './harness.mjs';
-import { folder, importDirect, newProject, organization, snapshot, wav } from './workspace-helpers.mjs';
+import { folder, importDirect, newProject, organization, snapshot, wav, chooseFlatScope } from './workspace-helpers.mjs';
 
 const base = path.resolve(process.env.ANNOTATOR_SUITE_OUTPUT ?? '.test-output/drag-drop');
 await fs.mkdir(base, { recursive: true });
@@ -101,7 +101,7 @@ try {
   await h.select('音频显示方式','目录树');
   await holdNextMove();
   await drag('third.wav', '[data-drop-folder=""] .media-folder-select');await h.until('window.__flatDrop.ready','root move committed and response held');
-  await h.select('音频显示方式','平铺');await h.select('平铺显示范围','全部音频');await h.select('平铺显示范围','拖放目标（含子目录）');
+  await h.select('音频显示方式','平铺');await chooseFlatScope(h,null);await chooseFlatScope(h,'拖放目标');
   await releaseMove();await h.until("[...document.querySelectorAll('button')].some(b=>b.textContent==='查看目标')",'explicit destination action');
   assert.equal(await h.evaluate("return document.querySelector('[aria-label=平铺显示范围]').value"),target.id);
   assert.ok(await h.evaluate("return document.body.innerText.includes('全部音频')&&document.body.innerText.includes('已移动')"));

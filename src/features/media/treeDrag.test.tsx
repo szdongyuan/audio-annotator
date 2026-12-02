@@ -1,3 +1,4 @@
+import { chooseFlatScope } from './folderPicker.testSupport';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import fixture from '../../../tests/fixtures/document-v3.json';
@@ -59,6 +60,24 @@ it('moves a checked batch atomically without changing playback selection and foc
     expect(s.onSelect).not.toHaveBeenCalled(); expect(screen.getByRole('button', { name: '1.wav' })).toHaveAttribute('aria-pressed', 'true');
     await waitFor(() => expect(screen.getByTitle('目标')).toHaveFocus());
 });
+it('uses the selected right-clicked row to move the whole checked batch through the searchable picker', async () => {
+    const s = setup();
+    fireEvent.click(screen.getByRole('button', { name: '多选音频' }));
+    for (const name of ['1.wav', '2.wav']) fireEvent.click(screen.getByRole('checkbox', { name: `选择音频 · ${name}` }));
+    fireEvent.contextMenu(screen.getByRole('button', { name: '1.wav' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '移动到文件夹…' }));
+    const search = screen.getByRole('combobox', { name: '搜索目标文件夹' });
+    expect(search).toHaveFocus();
+    fireEvent.change(search, { target: { value: '目标' } });
+    fireEvent.keyDown(search, { key: 'Enter' });
+    expect(screen.getByText('将 2 个音频移动到「目标」')).toBeVisible();
+    expect(s.orgApi.apply).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '移动' }));
+    await waitFor(() => expect(s.orgApi.apply).toHaveBeenCalledExactlyOnceWith(fixture.projectId, 4, {
+        type: 'moveMediaBatch', mediaIds: [s.media[0].id, s.media[1].id], folderId: folder,
+    }));
+    expect(s.onSelect).not.toHaveBeenCalled();
+});
 it('moves only an unchecked row despite other checked rows', async () => {
     const s = setup(); fireEvent.click(screen.getByRole('button', { name: '多选音频' })); fireEvent.click(screen.getByRole('checkbox', { name: '选择音频 · 1.wav' }));
     const row = s.start(2); s.move(row); s.end(row);
@@ -94,7 +113,7 @@ it.each(['folder','root'] as const)('keeps flat mode and offers the destination 
     let resolve!:(value:Awaited<ReturnType<typeof s.orgApi.apply>>)=>void;s.orgApi.apply.mockImplementationOnce(()=>new Promise(r=>resolve=r));
     const row=s.start();s.move(row,destination==='root'?s.root:s.destination);s.end(row);await waitFor(()=>expect(resolve).toBeTypeOf('function'));
     fireEvent.change(screen.getByRole('combobox',{name:'音频显示方式'}),{target:{value:'flat'}});
-    const scope=screen.getByRole('combobox',{name:'平铺显示范围'}),focus=document.activeElement;
+    const scope=screen.getByRole('button',{name:'平铺显示范围'}),focus=document.activeElement;
     expect(scope).toHaveValue('');
     const moved={...s.head,revision:5,layoutRevision:5,media:s.head.media.map(m=>m.mediaId===s.media[0].id?{...m,folderId:target}:m)};
     await act(async()=>resolve({runtimeNonce:nonce,projectId:fixture.projectId,organization:moved}));
@@ -106,7 +125,7 @@ it.each(['folder','root'] as const)('keeps flat mode and offers the destination 
 it('preserves an explicitly changed flat scope and offers to reveal the completed destination',async()=>{
     const s=setup(true,folder);let resolve!:(value:Awaited<ReturnType<typeof s.orgApi.apply>>)=>void;s.orgApi.apply.mockImplementationOnce(()=>new Promise(r=>resolve=r));
     const row=s.start();s.move(row,s.root);s.end(row);await waitFor(()=>expect(resolve).toBeTypeOf('function'));
-    fireEvent.change(screen.getByRole('combobox',{name:'音频显示方式'}),{target:{value:'flat'}});const scope=screen.getByRole('combobox',{name:'平铺显示范围'});fireEvent.change(scope,{target:{value:folder}});
+    fireEvent.change(screen.getByRole('combobox',{name:'音频显示方式'}),{target:{value:'flat'}});const scope=screen.getByRole('button',{name:'平铺显示范围'});chooseFlatScope('目标');
     const moved={...s.head,revision:5,layoutRevision:5,media:s.head.media.map(m=>m.mediaId===s.media[0].id?{...m,folderId:null}:m)};
     await act(async()=>resolve({runtimeNonce:nonce,projectId:fixture.projectId,organization:moved}));await waitFor(()=>expect(screen.getByRole('button',{name:'查看目标'})).toBeVisible());
     expect(scope).toHaveValue(folder);expect(screen.getByText(/已移动 1 个音频到「全部音频」/)).toBeVisible();expect(screen.queryByRole('button',{name:'1.wav'})).toBeNull();
@@ -115,7 +134,7 @@ it('preserves an explicitly changed flat scope and offers to reveal the complete
 it('keeps the flat search and current scope after a delayed move until the user views the destination',async()=>{
     const s=setup();let resolve!:(value:Awaited<ReturnType<typeof s.orgApi.apply>>)=>void;s.orgApi.apply.mockImplementationOnce(()=>new Promise(r=>resolve=r));
     const row=s.start();s.move(row);s.end(row);await waitFor(()=>expect(resolve).toBeTypeOf('function'));
-    fireEvent.change(screen.getByRole('combobox',{name:'音频显示方式'}),{target:{value:'flat'}});const scope=screen.getByRole('combobox',{name:'平铺显示范围'}),search=screen.getByRole('textbox',{name:'搜索音频'});
+    fireEvent.change(screen.getByRole('combobox',{name:'音频显示方式'}),{target:{value:'flat'}});const scope=screen.getByRole('button',{name:'平铺显示范围'}),search=screen.getByRole('textbox',{name:'搜索音频'});
     search.focus();fireEvent.keyDown(search,{key:'2'});fireEvent.change(search,{target:{value:'2.wav'}});
     const moved={...s.head,revision:5,layoutRevision:5,media:s.head.media.map(m=>m.mediaId===s.media[0].id?{...m,folderId:folder}:m)};
     await act(async()=>resolve({runtimeNonce:nonce,projectId:fixture.projectId,organization:moved}));await waitFor(()=>expect(screen.getByRole('button',{name:'查看目标'})).toBeVisible());
@@ -128,7 +147,7 @@ it.each(['hidden','inert','modal','focus rejected'] as const)('keeps the flat sc
         let resolve!:(value:Awaited<ReturnType<typeof s.orgApi.apply>>)=>void;s.orgApi.apply.mockRejectedValueOnce({code:'RevisionConflict',message:'stale',retryable:true}).mockImplementationOnce(()=>new Promise(r=>resolve=r));
         const row=s.start();s.move(row);s.end(row);fireEvent.change(screen.getByRole('combobox',{name:'音频显示方式'}),{target:{value:'flat'}});
         await waitFor(()=>expect(screen.getByRole('button',{name:'核对并重试'})).toBeEnabled());fireEvent.click(screen.getByRole('button',{name:'核对并重试'}));await waitFor(()=>expect(resolve).toBeTypeOf('function'));
-        const scope=screen.getByRole('combobox',{name:'平铺显示范围'});expect(scope).toHaveValue('');
+        const scope=screen.getByRole('button',{name:'平铺显示范围'});expect(scope).toHaveValue('');
         if(mode==='hidden')s.view.container.style.display='none';
         else if(mode==='inert')s.view.container.inert=true;
         else if(mode==='modal'){modal.setAttribute('role','dialog');modal.setAttribute('aria-modal','true');modal.append(outside);document.body.append(modal);}
@@ -144,7 +163,7 @@ it('switches to the destination scope after a flat retry when automatic focus is
     const s=setup();let resolve!:(value:Awaited<ReturnType<typeof s.orgApi.apply>>)=>void;s.orgApi.apply.mockRejectedValueOnce({code:'RevisionConflict',message:'stale',retryable:true}).mockImplementationOnce(()=>new Promise(r=>resolve=r));
     const row=s.start();s.move(row);s.end(row);fireEvent.change(screen.getByRole('combobox',{name:'音频显示方式'}),{target:{value:'flat'}});
     await waitFor(()=>expect(screen.getByRole('button',{name:'核对并重试'})).toBeEnabled());fireEvent.click(screen.getByRole('button',{name:'核对并重试'}));await waitFor(()=>expect(resolve).toBeTypeOf('function'));
-    const scope=screen.getByRole('combobox',{name:'平铺显示范围'}),moved={...s.head,revision:5,layoutRevision:5,media:s.head.media.map(m=>m.mediaId===s.media[0].id?{...m,folderId:folder}:m)};
+    const scope=screen.getByRole('button',{name:'平铺显示范围'}),moved={...s.head,revision:5,layoutRevision:5,media:s.head.media.map(m=>m.mediaId===s.media[0].id?{...m,folderId:folder}:m)};
     await act(async()=>resolve({runtimeNonce:nonce,projectId:fixture.projectId,organization:moved}));await waitFor(()=>expect(scope).toHaveFocus());await waitFor(()=>expect(scope).toHaveValue(folder));expect(screen.queryByRole('button',{name:'查看目标'})).toBeNull();
 });
 it('keeps the flat scope if user input arrives after completion but before its focus frame',async()=>{
@@ -153,7 +172,7 @@ it('keeps the flat scope if user input arrives after completion but before its f
         let resolve!:(value:Awaited<ReturnType<typeof s.orgApi.apply>>)=>void;s.orgApi.apply.mockRejectedValueOnce({code:'RevisionConflict',message:'stale',retryable:true}).mockImplementationOnce(()=>new Promise(r=>resolve=r));
         const row=s.start();s.move(row);s.end(row);fireEvent.change(screen.getByRole('combobox',{name:'音频显示方式'}),{target:{value:'flat'}});
         await waitFor(()=>expect(screen.getByRole('button',{name:'核对并重试'})).toBeEnabled());fireEvent.click(screen.getByRole('button',{name:'核对并重试'}));await waitFor(()=>expect(resolve).toBeTypeOf('function'));
-        const scope=screen.getByRole('combobox',{name:'平铺显示范围'}),search=screen.getByRole('textbox',{name:'搜索音频'}),moved={...s.head,revision:5,layoutRevision:5,media:s.head.media.map(m=>m.mediaId===s.media[0].id?{...m,folderId:folder}:m)};
+        const scope=screen.getByRole('button',{name:'平铺显示范围'}),search=screen.getByRole('textbox',{name:'搜索音频'}),moved={...s.head,revision:5,layoutRevision:5,media:s.head.media.map(m=>m.mediaId===s.media[0].id?{...m,folderId:folder}:m)};
         await act(async()=>resolve({runtimeNonce:nonce,projectId:fixture.projectId,organization:moved}));await waitFor(()=>expect(frame).toBeTypeOf('function'));const oldFrame=frame!;
         fireEvent.pointerDown(search,{button:0});search.focus();fireEvent.change(search,{target:{value:'2.wav'}});act(()=>oldFrame(0));
         expect(scope).toHaveValue('');expect(search).toHaveFocus();expect(search).toHaveValue('2.wav');expect(screen.getByRole('button',{name:'查看目标'})).toBeVisible();
@@ -299,7 +318,7 @@ it.each([{view:'flat',kind:'conflict'},{view:'flat',kind:'unknown'},{view:'hidde
     await waitFor(()=>expect(screen.getByRole('button',{name:'核对并重试'})).toBeEnabled());expect(s.orgApi.apply).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole('button',{name:'核对并重试'}));await waitFor(()=>expect(s.orgApi.apply).toHaveBeenCalledTimes(2));
     expect(s.orgApi.apply.mock.calls[1][1]).toBe(4);expect(s.orgApi.apply.mock.calls[1][2]).toEqual({type:'moveMediaBatch',mediaIds:[s.media[0].id,s.media[1].id],folderId:folder});expect(s.onSelect).not.toHaveBeenCalled();
-    if(view==='flat'){const scope=screen.getByRole('combobox',{name:'平铺显示范围'});await waitFor(()=>expect(scope).toHaveFocus());expect(scope).toHaveValue(folder);}
+    if(view==='flat'){const scope=screen.getByRole('button',{name:'平铺显示范围'});await waitFor(()=>expect(scope).toHaveFocus());expect(scope).toHaveValue(folder);}
 });
 it('requires returning from the recycle view before retrying the captured batch',async()=>{
     const s=setup();fireEvent.click(screen.getByRole('button',{name:'多选音频'}));fireEvent.click(screen.getByRole('checkbox',{name:'选择音频 · 1.wav'}));fireEvent.click(screen.getByRole('checkbox',{name:'选择音频 · 2.wav'}));

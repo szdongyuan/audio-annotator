@@ -10,7 +10,8 @@ import { Menu } from '../../components/menu/Menu';
 import { isNativeModal } from '../../components/modal';
 import type { MenuItem } from '../../components/menu/menuModel';
 import { folderRemoval, organizationIndex, type OrganizationController, type OrganizationDraft } from './organization';
-import { MediaDialog } from './MediaDialog';
+import { FolderEdit } from './FolderEdit';
+import { FolderScope, rememberFolder } from './FolderPicker';
 import { useMediaNavigation } from './useMediaNavigation';
 import { useListDisplay } from './listDisplay';
 import { PurgeDialog } from './PurgeDialog';
@@ -48,30 +49,6 @@ function comparePaths(a: string[], b: string[]) {
         if (order) return order;
     }
     return a.length - b.length;
-}
-function FolderEdit({ controller: c, recycled, draft, trigger, resolveReturnFocus, onClose }: {
-    controller: OrganizationController;
-    recycled: ReadonlySet<string> | null;
-    draft: OrganizationDraft;
-    trigger: HTMLElement | null;
-    resolveReturnFocus: (previous: HTMLElement | null) => HTMLElement | null;
-    onClose: () => void;
-}) {
-    useSyncExternalStore(c.subscribe, c.getVersion);
-    const [operation, setOperation] = useState(draft.operation);
-    const index = useMemo(() => organizationIndex(c.snapshot, new Set()), [c.snapshot]);
-    const naming = operation.type === 'createFolder' || operation.type === 'renameFolder', removing = operation.type === 'removeFolder';
-    const title = operation.type === 'createFolder' ? '新建文件夹' : operation.type === 'renameFolder' ? '重命名文件夹' : removing ? '删除文件夹' : '移动到文件夹';
-    const removal = removing ? folderRemoval(c.snapshot, operation.id, recycled) : null;
-    const excluded = new Set<string>();
-    if (operation.type === 'moveFolder') {
-        const visit = (id: string) => { excluded.add(id); for (const child of index.children.get(id) ?? [])
-            visit(child); };
-        visit(operation.id);
-    }
-    const target = operation.type === 'moveFolder' ? operation.parentId : operation.type === 'moveMedia' ? operation.folderId : null;
-    return <MediaDialog title={title} returnFocus={trigger} resolveReturnFocus={resolveReturnFocus} busy={c.pending} onClose={onClose}><header><h2>{title}</h2></header><div className="source-import-body">{naming && <label>文件夹名称<input aria-label="文件夹名称" maxLength={128} value={operation.name} onChange={e => setOperation({ ...operation, name: e.target.value })}/></label>}{!naming && !removing && <label>目标文件夹<select aria-label="移动目标文件夹" value={target ?? ''} onChange={e => setOperation(operation.type === 'moveFolder' ? { ...operation, parentId: e.target.value || null } : operation.type === 'moveMedia' ? { ...operation, folderId: e.target.value || null } : operation)}><option value="">全部音频</option>{[...index.paths].filter(([id]) => !excluded.has(id)).map(([id, path]) => <option key={id} value={id}>{path}</option>)}</select></label>}{removal && <><p>将删除此目录及其子目录，共 {removal.folderCount} 个文件夹。只移除目录记录，不会删除音频文件、原始文件名或标注数据。</p>{removal.trashed > 0 && <p>{removal.trashed} 个已在共享回收站的音频将保留在回收站，目录归属移至「{removal.parentPath}」，恢复后将在该目录显示。</p>}{removal.reason && <p role="alert">{removal.reason}{removal.blocked > 0 && recycled !== null ? `：${removal.blocked} 个未进入共享回收站的音频（包括隐藏或未加载的音频）。` : '，请刷新后核对。'}</p>}</>}{c.error && <p role="alert">{c.error.message}{c.error.code === 'RevisionConflict' ? ' · 已刷新目录，保留输入，请核对后重试。' : ''}</p>}</div><footer className="dialog-actions"><button className="button" disabled={c.pending} onClick={onClose}>取消</button><button className="button button-accent" disabled={c.pending || (naming && !operation.name.trim()) || !!removal && !removal.allowed} onClick={() => { draft.operation = operation; void c.submit(draft).then(ok => { if (ok)
-        onClose(); }); }}>{c.error?.code === 'RevisionConflict' ? '核对并重试' : '确认'}</button></footer></MediaDialog>;
 }
 function MediaListBody({ projectId, actorId = null, recycle, lifecycle, authors = [], onHideBatch, organization: c, externalDropTarget, hiddenMediaIds = [], onHide, onRestore, categories = [], catalogLocked = false, navigationExcludedId = null, navigationScope = null, media, annotations, statuses, selectedId, disabled, navigationDisabled = disabled, onSelect, onImport, onRelink, onExport }: {
     renderAuthority?: object;
@@ -111,7 +88,7 @@ function MediaListBody({ projectId, actorId = null, recycle, lifecycle, authors 
     const rootMenu = useRef<HTMLButtonElement>(null);
     const listRoot = useRef<HTMLDivElement>(null);
     const searchInput = useRef<HTMLInputElement>(null);
-    const flatScopeInput = useRef<HTMLSelectElement>(null);
+    const flatScopeInput = useRef<HTMLButtonElement>(null);
     const flatMenuFocus = useRef<{ owner: OrganizationController; folderId: string | null } | null>(null);
     const currentOrganization = useRef(c);
     currentOrganization.current = c;
@@ -145,6 +122,7 @@ function MediaListBody({ projectId, actorId = null, recycle, lifecycle, authors 
         owner: OrganizationController;
         draft: OrganizationDraft;
         trigger: HTMLElement | null;
+        mixed?: boolean;
     } | null>(null);
     useEffect(() => { setMenu(null); setEdit(null); }, [c]);
     const index = useMemo(() => {
@@ -339,6 +317,9 @@ function MediaListBody({ projectId, actorId = null, recycle, lifecycle, authors 
         return () => { window.removeEventListener('pointerdown', userIntent, true); window.removeEventListener('keydown', userIntent, true); window.removeEventListener('input', userIntent, true); window.removeEventListener('change', userIntent, true); };
     }, []);
     const retryAllowed = !!c?.writable && !!recycle?.writable && !batch.busy && !recycle?.purge.pending && !catalogLocked && listView !== 'trash';
+    const rememberMove = (target: string | null) => {
+        if (target !== null) setDisplay(old => ({ ...old, recentMoveFolders: rememberFolder(old.recentMoveFolders, target) }));
+    };
     const treeMove = useTreeMove({ organization: c, recycle, lifecycle, authorized: !!c?.writable && !!recycle?.writable && !navigationDisabled && !catalogLocked, enabled: retryAllowed && !flat && listView === 'normal', retryAllowed, retryUnavailableReason: listView === 'trash' ? '请返回正常音频视图后重试。' : undefined, selected: batch.selected,
         onGestureStart: () => { cancelDestinationFocus(); setMoveDestination(null); setDestinationPrompt(null); },
         onStart: () => { dispatchScopeVersion.current = scopeVersion.current; cancelDestinationFocus(); setMoveDestination(null); setDestinationPrompt(null); },
@@ -346,6 +327,7 @@ function MediaListBody({ projectId, actorId = null, recycle, lifecycle, authors 
         onReviewAction: () => { dispatchInteractionVersion.current = interactionVersion.current; },
         onComplete: (target, count) => {
             if (!c || !recycle) return;
+            rememberMove(target);
             const intent: MoveDestination = { owner: c, recycle, lifecycle, target, count, scopeVersion: dispatchScopeVersion.current };
             const interacted = interactionVersion.current !== dispatchInteractionVersion.current;
             setMoveDestination(intent); setDestinationPrompt(interacted ? intent : null);
@@ -448,16 +430,32 @@ function MediaListBody({ projectId, actorId = null, recycle, lifecycle, authors 
     const removal = menuFolder ? folderRemoval(c?.snapshot ?? null, menuFolder.id, removalRecycle) : null;
     const removeReason = removal?.reason ?? '';
     const removeTitle = removal && removeReason ? `${removal.associated} 个关联音频，${removal.trashed} 个在共享回收站。${removalRecycle === null ? '回收站状态不可用，请刷新后核对。' : `${removal.blocked} 个未进入共享回收站的音频（包括隐藏或未加载的音频）会阻止删除。`}目录旁的数字仅统计当前列表视图中可见的音频。` : undefined;
-    const begin = (operation: Exclude<OrganizationOperation, { type: 'moveMediaBatch' }>, trigger?: HTMLElement | null) => {
+    const begin = (operation: OrganizationOperation, trigger?: HTMLElement | null, mixed = false) => {
         const head = c?.snapshot;
         if (!c || !head || !canEdit) return;
         const hasFolder = (id: string | null) => id === null || head.folders.some(f => f.id === id);
-        const valid = operation.type === 'createFolder' ? hasFolder(operation.parentId)
+        const valid = operation.type === 'moveMediaBatch' ? treeMove.canRetry && !treeMove.review
+            && operation.mediaIds.length > 1 && operation.mediaIds.every(id => index.mediaFolder.has(id) && !trash.has(id))
+            && hasFolder(operation.folderId)
+            : operation.type === 'createFolder' ? hasFolder(operation.parentId)
             : operation.type === 'moveMedia' ? !!currentMedia() && head.media.some(m => m.mediaId === operation.mediaId) && hasFolder(operation.folderId)
             : hasFolder(operation.id) && (operation.type !== 'moveFolder' || hasFolder(operation.parentId));
         if (!valid) { retireMenu(); return; }
-        setEdit({ owner: c, draft: c.beginEdit(operation), trigger: trigger?.isConnected ? trigger : rootMenu.current });
+        setEdit({ owner: c, draft: c.beginEdit(operation), trigger: trigger?.isConnected ? trigger : rootMenu.current, mixed });
     };
+    const moveSelected = (trigger?: HTMLElement | null) => {
+        const media = currentMedia();
+        if (!media) return;
+        const folderId = index.mediaFolder.get(media.id) ?? null;
+        const ids = batch.selected.has(media.id) ? [...batch.selected] : [];
+        if (ids.length > 1 && listView !== 'trash') {
+            const mixed = ids.some(id => index.mediaFolder.get(id) !== folderId);
+            begin({ type: 'moveMediaBatch', mediaIds: ids, folderId }, trigger, mixed);
+        } else {
+            begin({ type: 'moveMedia', mediaId: media.id, folderId }, trigger);
+        }
+    };
+    const menuMovesBatch = !!menuMedia && batch.selected.has(menuMedia.id) && batch.selected.size > 1 && listView !== 'trash';
     const items: MenuItem[] = menu?.sort ? (['path', 'filename'] as const).flatMap(key =>
         (['asc', 'desc'] as const).map(order => ({
             id: `${key}-${order}`,
@@ -467,7 +465,8 @@ function MediaListBody({ projectId, actorId = null, recycle, lifecycle, authors 
         }))
     ) : menu?.media ? [
         { id: 'copy-name', label: '复制文件名', disabled: !menuTargetExists, action: () => { const target = currentMedia(); if (!target) return; const filename = c?.snapshot?.media.find(m => m.mediaId === target.id)?.originalFilename ?? target.displayName.split(/[\\/]/).at(-1) ?? target.displayName; void Promise.resolve().then(() => navigator.clipboard.writeText(filename)).then(() => { if (latestMedia.current.media.some(m => m.id === target.id)) setCopyMessage({ text: `已复制：${filename}`, failed: false }); }).catch(() => { if (latestMedia.current.media.some(m => m.id === target.id)) setCopyMessage({ text: `复制失败，请手动复制：${filename}`, failed: true }); }); } },
-        { id: 'move-media', label: '移动到文件夹…', disabled: !canEdit || !menuTargetExists, action: trigger => { const target = currentMedia(); if (target) begin({ type: 'moveMedia', mediaId: target.id, folderId: c?.snapshot?.media.find(m => m.mediaId === target.id)?.folderId ?? null }, trigger); } },
+        { id: 'move-media', label: '移动到文件夹…', disabled: !canEdit || !menuTargetExists
+            || menuMovesBatch && (!treeMove.canRetry || !!treeMove.review), action: moveSelected },
         ...(onHide && listView === 'normal' ? [{ id: 'hide', label: '从我的列表隐藏', disabled: disabled || !menuTargetExists, action: () => { const target = currentMedia(); if (target) onHide(target.id); } }] : []),
         ...(onRestore && listView==='hidden' ? [{id:'unhide',label:'取消隐藏',disabled,action:()=>{const target=currentMedia();if(target)onRestore(target.id);}}] : []),
         {id:'batch',label:'选择多个音频',disabled,action:()=>{const target=currentMedia();if(target)selectForBatch(target.id);}},
@@ -535,7 +534,14 @@ function MediaListBody({ projectId, actorId = null, recycle, lifecycle, authors 
     }}><div className="panel-heading"><h2><ListMusic size={16}/>音频文件<span className="count">{media.filter(m => !hidden.has(m.id)&&!trash.has(m.id)).length}</span></h2><button className="icon-button" aria-label="筛选音频" title="筛选音频" aria-expanded={filters} onClick={()=>setFilters(!filters)}><SlidersHorizontal size={15}/></button><button className="icon-button" aria-label="多选音频" title="多选音频" aria-pressed={batch.mode} onClick={()=>{batch.setMode(!batch.mode);batch.replace([]);}}><ListChecks size={16}/></button><button className="icon-button" aria-label="添加音频" onClick={onImport} disabled={disabled || catalogLocked}><Plus size={17}/></button></div><div className="media-filters"><label className="search-field"><Search size={15} aria-hidden="true"/><input ref={searchInput} aria-label="搜索音频" placeholder="搜索音频或目录…" value={search} onChange={e => setSearch(e.target.value)}/></label></div><div className="media-list-view"><select className="media-display-mode" aria-label="音频显示方式" value={display.mode} onChange={e => setDisplay(old => ({ ...old, mode: e.target.value as 'tree' | 'flat' }))}><option value="tree">目录树</option><option value="flat">平铺</option></select><select aria-label="音频列表视图" value={listView} onChange={e=>setListView(e.target.value)}><option value="normal">正常音频</option><option value="hidden">我的隐藏（{media.filter(m=>hidden.has(m.id)&&!trash.has(m.id)).length}）</option><option value="trash">共享回收站（{trash.size}）</option></select><button type="button" className="icon-button media-folder-sort" aria-label="列表排序" title={`列表排序 · ${sortLabel}`} aria-haspopup="menu" aria-expanded={!!menu?.sort} onClick={e => openMenu(e, { sort: true })}>
     {folderSort === 'asc' ? <ArrowDownAZ size={15} /> : <ArrowUpAZ size={15} />}
  </button>{batch.mode&&<TriCheckbox ids={filteredIds} selected={batch.selected} onToggle={batch.toggle} label="全选筛选结果"/>}<span className="count">{filteredIds.length}</span></div>
- {flat && <div className="media-list-view"><select ref={flatScopeInput} aria-label="平铺显示范围" value={displayScope ?? ''} onChange={e => { scopeVersion.current++; setDisplay(old => ({ ...old, scope: e.target.value || null })); }}><option value="">全部音频</option>{[...index.paths].map(([id, path]) => <option key={id} value={id}>{path}（含子目录）</option>)}</select></div>}
+ {flat && <FolderScope key={`${projectId ?? c?.projectId}:${actorId}:${c?.runtimeNonce}`} anchor={flatScopeInput}
+   index={index} value={displayScope} recent={display.recentScopeFolders} onPick={id => {
+     scopeVersion.current++;
+     setDisplay(old => ({
+       ...old, scope: id,
+       ...(id !== null ? { recentScopeFolders: rememberFolder(old.recentScopeFolders, id) } : {}),
+     }));
+   }}/>}
  {filters&&<div className="media-advanced-filters"><label>我的标注<select aria-label="标注状态筛选" value={classification} onChange={e=>setClassification(e.target.value)}><option value="all">全部</option><option value="annotated">已标注</option><option value="unannotated">未标注</option></select></label><label>我的标签<select aria-label="标签筛选" value={tag} onChange={e=>setTag(e.target.value)}><option value="">全部标签</option>{categories.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label><label><input type="checkbox" disabled={flat} checked={wholeProject} onChange={e=>setWholeProject(e.target.checked)}/>搜索整个项目</label></div>}
  {recycle?.error&&!batch.confirm&&<div className="media-copy-message" role="alert">{recycle.error.message}<button onClick={()=>void recycle.refresh()}>重试</button></div>}
 
@@ -553,7 +559,11 @@ function MediaListBody({ projectId, actorId = null, recycle, lifecycle, authors 
  }} onClose={closePurge} onCommitted={refreshAfterPurge}/>}
  {navigationMessage && <span className="media-copy-message" role="status" aria-live="polite">{navigationMessage}</span>}
  {copyMessage && <span className="media-copy-message" role={copyMessage.failed ? "alert" : "status"}>{copyMessage.text}</span>}
- {menu && <Menu anchor={menu} returnFocus={menuTargetExists ? menu.trigger : rootMenu.current ?? searchInput.current} onClose={() => setMenu(null)} items={items}/>}{edit && c && edit.owner === c && <FolderEdit controller={c} recycled={removalRecycle} draft={edit.draft} trigger={edit.trigger} resolveReturnFocus={previous => currentOrganization.current === c && previous?.isConnected ? previous : currentOrganization.current && rootMenu.current?.isConnected ? rootMenu.current : searchInput.current} onClose={() => setEdit(current => current === edit ? null : current)}/>}</div>;
+ {menu && <Menu anchor={menu} returnFocus={menuTargetExists ? menu.trigger : rootMenu.current ?? searchInput.current} onClose={() => setMenu(null)} items={items}/>}
+ {edit && c && edit.owner === c && <FolderEdit controller={c} recycled={removalRecycle} draft={edit.draft} trigger={edit.trigger}
+   mixed={edit.mixed} recent={display.recentMoveFolders} moveBatch={treeMove.moveBatch} onMoved={rememberMove}
+   resolveReturnFocus={previous => currentOrganization.current === c && previous?.isConnected ? previous : currentOrganization.current && rootMenu.current?.isConnected ? rootMenu.current : searchInput.current}
+   onClose={() => setEdit(current => current === edit ? null : current)}/>}</div>;
 }
 
 // Transport state and no-op native acknowledgements must not reconcile thousands
