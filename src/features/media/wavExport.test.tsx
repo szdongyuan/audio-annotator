@@ -82,6 +82,21 @@ function submitButton(dialog: HTMLElement) {
   return within(dialog).getByRole('button', { name: '导出' });
 }
 
+it('keeps project package export and WAV export as separate batch actions', () => {
+  const { props, view } = setup();
+  const onExport = vi.fn();
+  view.rerender(<MediaList {...props} onExport={onExport} />);
+  startBatch(0, 1);
+
+  const packageButton = screen.getByRole('button', { name: '导出…' });
+  fireEvent.click(packageButton);
+  expect(onExport).toHaveBeenCalledExactlyOnceWith([media[0].id, media[1].id], packageButton);
+  expect(screen.queryByRole('dialog', { name: '导出 WAV' })).toBeNull();
+
+  expect(openBatch()).toBeVisible();
+  expect(onExport).toHaveBeenCalledTimes(1);
+});
+
 it('opens a labelled row dialog and preserves its preview when the picker is canceled', async () => {
   setup();
   const dialog = openRow(0);
