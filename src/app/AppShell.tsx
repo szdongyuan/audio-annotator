@@ -256,7 +256,7 @@ export function AppShell({ project, mediaUI, exchange, collaboration, identity, 
           <button className={`segment ${workspace.state.compareMediaId ? 'is-current' : ''}`} disabled={workspace.visibleMedia.length < 2 || project?.active?.store.editingDisabled} onClick={() => workspace.compare(workspace.visibleMedia.find(m => m.id !== selected?.id)?.id ?? null)}><ScanLine size={14} />双文件对比</button>
         </div>
       </div>
-      <AnnotationTools ui={annotations} />
+      <AnnotationTools ui={annotations} selection={selection} />
       {project && <ProjectActions project={project} onImport={mediaUI?.choose} importDisabled={mediaUI?.disabled || project.active?.collaboration?.canImportMedia===false} exchange={exchange} />}
       <div className="toolbar-group toolbar-end">
         <button data-global-settings-trigger className="button button-quiet analysis-settings" aria-label="全局播放与显示设置" title="全局播放、显示与分析设置（本机）" disabled={!localSettings || project?.active?.store.editingDisabled} onClick={() => { setSettingsId(null); setGlobalSettingsOpen(!globalSettingsOpen); }}><SlidersHorizontal size={16} /><span>全局设置</span></button>

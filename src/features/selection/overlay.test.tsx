@@ -17,6 +17,7 @@ import { RemoteContext } from '../collaboration/remote';
 import { PlaybackContext } from '../playback/usePlayback';
 import { CollaborationController } from '../collaboration/controller';
 import type { ActiveProject } from '../project/useProjectLifecycle';
+import { AnnotationModeControl } from './AnnotationModeControl';
 function setup() {
   const doc = parseProjectDocument(structuredClone(fixture)), store = new ProjectStore({ document: doc, canUndo: true, canRedo: false });
   const applyChange = vi.fn(async (_id: string, revision: number, c: Change) => {
@@ -41,13 +42,115 @@ function mounted(shared = false, options: { view?: Partial<MediaView>; width?: n
   const inspect=vi.fn(),setCue=vi.fn(),remote=structuredClone(s.doc.annotations[0]);
   const collaboration=shared?{active:s.active,controller:{owner:s.active,visible:()=>true,status:{snapshot:{authors:[{identity:{authorId:'bob',displayName:'Bob'},layer:{payload:{annotations:[remote],categories:s.doc.categories,mediaLabels:[]}},error:null}]}}}} as unknown as CollaborationUI:null;
   if(shared)Object.assign(s.active,{collaboration:{actor:null,runtimeNonce:'nonce'}});
-  function Workspace() { ui = useSelection(s.active, media.id); useAnnotations(s.active, ui); useMasks(s.active, ui); return <PlaybackContext.Provider value={{setCue} as never}><CollaborationContext.Provider value={collaboration}><RemoteContext.Provider value={{inspect} as never}><SelectionContext.Provider value={ui}><AnnotationOverlay media={media} channel={1} view={view} /></SelectionContext.Provider></RemoteContext.Provider></CollaborationContext.Provider></PlaybackContext.Provider>; }
+  function Workspace() { ui = useSelection(s.active, media.id); useAnnotations(s.active, ui); useMasks(s.active, ui); return <PlaybackContext.Provider value={{setCue} as never}><CollaborationContext.Provider value={collaboration}><RemoteContext.Provider value={{inspect} as never}><SelectionContext.Provider value={ui}><AnnotationModeControl ui={ui} /><AnnotationOverlay media={media} channel={1} view={view} /></SelectionContext.Provider></RemoteContext.Provider></CollaborationContext.Provider></PlaybackContext.Provider>; }
   const component = render(<Workspace />), surface = screen.getByLabelText('通道 2 标注图层');
   surface.setPointerCapture = vi.fn();
   vi.spyOn(surface, 'getBoundingClientRect').mockReturnValue({ left: 100, top: 100, width, height } as DOMRect);
   const pointer = (kind: 'pointerDown' | 'pointerMove' | 'pointerUp', x: number, y: number, target = surface) => fireEvent[kind](target, { button: 0, pointerId: 1, clientX: x, clientY: y });
   return { ...s, component, surface, pointer, inspect,setCue,remote,collaboration, view, c: coordinates(view, media.sampleRate / 2, width, height), refresh:()=>component.rerender(<Workspace/>), ui: () => ui, finish: () => { component.unmount(); s.active.lifecycle.dispose(); } };
 }
+
+it('draws full-band regions in a zoomed Mel view and keeps the time-only constraint across mode changes', () => {
+  const s = mounted(false, { view: { lowHz: 3000, highHz: 8000, spectrumKind: 'mel', endSeconds: 4 } });
+  s.doc.annotations = [];
+  fireEvent.click(screen.getByRole('button', { name: '标注模式：自由框选' }));
+  fireEvent.click(screen.getByRole('button', { name: '全频段选时间' }));
+  s.pointer('pointerDown', 200, 140); s.pointer('pointerUp', 200, 300);
+  expect(s.ui().selection).toBeNull();
+  expect(s.setCue).not.toHaveBeenCalled();
+  s.pointer('pointerDown', 200, 140); s.pointer('pointerUp', 200, 140);
+  expect(s.setCue).toHaveBeenCalledWith(s.active, s.doc.media[0].id, 0.5);
+  s.pointer('pointerDown', 200, 140); s.pointer('pointerMove', 650, 330);
+  expect(s.surface.querySelector<HTMLElement>('.is-preview')?.style.height).toBe('100%');
+  s.pointer('pointerUp', 650, 330);
+  expect(s.ui().selection?.region).toEqual({
+    mediaId: s.doc.media[0].id, channelIndex: 1, startSeconds: 0.5, endSeconds: 2, lowHz: 0, highHz: 24000,
+  });
+  fireEvent.keyDown(s.surface, { altKey: true, key: '1' });
+  expect(s.ui().annotationMode.mode).toBe('free');
+  expect([...s.surface.querySelectorAll<HTMLElement>('[data-handle]')].map(handle => handle.dataset.handle)).toEqual(['w', 'e']);
+  const east = s.surface.querySelector<HTMLElement>('[data-handle=e]')!;
+  s.pointer('pointerDown', 500, 300, east); s.pointer('pointerUp', 400, 190);
+  expect(s.ui().selection?.region).toMatchObject({ startSeconds: 0.5, endSeconds: 1.5, lowHz: 0, highHz: 24000 });
+  expect(s.applyChange).not.toHaveBeenCalled();
+  s.finish();
+});
+
+it('uses the fixed midpoint in the preview and moves a temporary template without changing its size or band', () => {
+  const s = mounted();
+  s.doc.annotations = [];
+  fireEvent.keyDown(s.surface, { altKey: true, key: '3' });
+  s.pointer('pointerDown', 140, 180); s.pointer('pointerMove', 500, 360);
+  expect(s.surface.querySelector<HTMLElement>('.template-anchor')?.style.left).toBe('50%');
+  s.pointer('pointerUp', 500, 360);
+  expect(s.ui().selection?.region).toMatchObject({ startSeconds: 0.75, endSeconds: 1.25, lowHz: 1000, highHz: 5000 });
+  expect(s.surface.querySelectorAll('[data-handle]')).toHaveLength(0);
+  const y = 100 + s.c.hzToY(3000);
+  s.pointer('pointerDown', 500, y); s.pointer('pointerMove', 600, y - 100); s.pointer('pointerUp', 600, y - 100);
+  expect(s.ui().selection?.region).toMatchObject({ startSeconds: 1, endSeconds: 1.5, lowHz: 1000, highHz: 5000 });
+  s.pointer('pointerDown', 600, y); s.pointer('pointerMove', 900, y);
+  expect(s.surface.querySelector('[data-temporary-selection].is-invalid')).not.toBeNull();
+  s.pointer('pointerUp', 900, y);
+  expect(s.ui().selection?.region).toMatchObject({ startSeconds: 1, endSeconds: 1.5, lowHz: 1000, highHz: 5000 });
+  expect(screen.getByRole('status')).toHaveTextContent('选区超出音频范围');
+  fireEvent.keyDown(s.surface, { key: 'Escape' });
+  expect(s.ui().selection).toBeNull();
+  s.finish();
+});
+
+it('rejects a fixed template outside the audio, including a drag started in linked-time blank space', () => {
+  const s = mounted(false, { view: { endSeconds: 4 } });
+  s.doc.annotations = [];
+  fireEvent.keyDown(s.surface, { altKey: true, key: '3' });
+  for (const [startX, endX] of [[280, 120], [700, 300]]) {
+    s.pointer('pointerDown', startX, 200); s.pointer('pointerMove', endX, 250);
+    expect(s.surface.querySelector('.is-preview.is-invalid')).not.toBeNull();
+    s.pointer('pointerUp', endX, 250);
+    expect(s.ui().selection).toBeNull();
+  }
+  act(() => s.ui().annotationMode.applyTemplate({ durationSeconds: 0.5, lowHz: 25000, highHz: 30000, anchor: 'center' }));
+  s.pointer('pointerDown', 260, 200); s.pointer('pointerUp', 320, 250);
+  expect(s.ui().selection).toBeNull();
+  s.pointer('pointerDown', 300, 200); s.pointer('pointerUp', 300, 200);
+  expect(s.setCue).toHaveBeenLastCalledWith(s.active, s.doc.media[0].id, 1);
+  expect(s.applyChange).not.toHaveBeenCalled();
+  s.finish();
+});
+
+it('validates, names and recalls local templates without changing saved annotation handles', () => {
+  const s = mounted();
+  fireEvent.click(screen.getByRole('button', { name: '标注模式：自由框选' }));
+  fireEvent.click(screen.getByRole('button', { name: '固定模板' }));
+  expect(screen.getByLabelText('锚点')).toHaveValue('center');
+  fireEvent.change(screen.getByLabelText('时长（秒）'), { target: { value: '0' } });
+  expect(screen.getByRole('button', { name: '应用' })).toBeDisabled();
+  expect(screen.getByRole('alert')).toHaveTextContent('时长无效');
+  fireEvent.change(screen.getByLabelText('时长（秒）'), { target: { value: '0.25' } });
+  fireEvent.change(screen.getByLabelText('锚点'), { target: { value: 'end' } });
+  fireEvent.change(screen.getByLabelText('模板名称'), { target: { value: '转动异常' } });
+  fireEvent.click(screen.getByRole('button', { name: '保存模板' }));
+  expect(screen.getByLabelText('模板')).toHaveValue('转动异常');
+  fireEvent.keyDown(screen.getByLabelText('模板名称'), { key: '1', altKey: true });
+  expect(s.ui().annotationMode.mode).toBe('template');
+  fireEvent.keyDown(screen.getByLabelText('模板名称'), { key: 'Escape' });
+  expect(screen.getByRole('button', { name: '标注模式：固定模板' })).toHaveFocus();
+  act(() => s.ui().selectObject('annotation', s.doc.annotations[0].id));
+  expect(s.surface.querySelectorAll('[data-handle]')).toHaveLength(8);
+  s.finish();
+
+  const reopened = mounted();
+  expect(reopened.ui().annotationMode.templateName).toBe('转动异常');
+  expect(reopened.ui().annotationMode.mode).toBe('template');
+  expect(reopened.ui().annotationMode.template).toMatchObject({ durationSeconds: 0.25, anchor: 'end' });
+  act(() => reopened.ui().selectObject('annotation', null));
+  reopened.doc.annotations = [];
+  reopened.pointer('pointerDown', 450, 200); reopened.pointer('pointerMove', 500, 250);
+  expect(reopened.surface.querySelector<HTMLElement>('.template-anchor')?.style.left).toBe('100%');
+  reopened.pointer('pointerUp', 500, 250);
+  expect(reopened.ui().selection?.region).toMatchObject({ startSeconds: 0.75, endSeconds: 1 });
+  expect(reopened.applyChange).not.toHaveBeenCalled();
+  reopened.finish();
+});
 function personalVisibility(s: ReturnType<typeof mounted>) {
  Object.assign((s.active as ActiveProject).collaboration!, { actor: { authorId: '11111111-1111-4111-8111-111111111111', displayName: 'Alice', createdAt: '2026-10-23T00:00:00Z' } });
  const controller = new CollaborationController(s.active as ActiveProject);
