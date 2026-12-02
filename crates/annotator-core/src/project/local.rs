@@ -304,6 +304,13 @@ impl LocalProject {
             .as_mut()
             .ok_or_else(|| AppError::invalid("请先选择恢复版本"))
     }
+    pub fn current_document(&self) -> Result<&ProjectDocument> {
+        self.session
+            .as_ref()
+            .map(ProjectSession::document)
+            .ok_or_else(|| AppError::invalid("请先选择恢复版本"))
+    }
+
     pub fn snapshot(&self) -> Result<ProjectSnapshot> {
         self.session
             .as_ref()

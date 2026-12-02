@@ -4,7 +4,7 @@ use annotator_core::{
         device::{device_error, list_devices, Device, OutputDevice},
         engine::{OutputBuffer, PlaybackState, PresentationStatus, TransportState},
         renderer::{RenderOptions, Renderer},
-        PlaybackMode, SelectionSource, SourceInfo,
+        PlaybackMode, PlaybackRate, SelectionSource, SourceInfo,
     },
     error::{AppError, ErrorCode, Result},
     media::{decode::rehydrate, pcm_cache::PcmCache},
@@ -31,6 +31,8 @@ pub struct PlaybackRequest {
     pub project_id: String,
     pub media_id: String,
     pub mode: PlaybackMode,
+    #[serde(default)]
+    pub rate: PlaybackRate,
     pub bypass: bool,
     pub looping: bool,
     pub volume: f32,
@@ -38,6 +40,8 @@ pub struct PlaybackRequest {
     pub device_id: Option<String>,
     pub seek_seconds: Option<f64>,
     pub play: bool,
+    #[serde(default)]
+    pub preserve_end: bool,
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,6 +50,7 @@ pub struct PlaybackStatus {
     pub project_id: Option<String>,
     pub media_id: Option<String>,
     pub state: TransportState,
+    pub rate: PlaybackRate,
     pub position_seconds: f64,
     pub start_seconds: f64,
     pub first_seconds: f64,
@@ -66,6 +71,7 @@ impl Default for PlaybackStatus {
             project_id: None,
             media_id: None,
             state: TransportState::Stopped,
+            rate: PlaybackRate::default(),
             position_seconds: 0.0,
             start_seconds: 0.0,
             first_seconds: 0.0,
@@ -101,6 +107,99 @@ impl Default for Control {
     }
 }
 impl Control {
+    fn reconfigure(
+        &mut self,
+        request: &PlaybackRequest,
+        generation: u64,
+        first: u64,
+        end: u64,
+        source_rate: u32,
+    ) -> (PlaybackStatus, Option<u64>) {
+        let same = self.status.project_id.as_deref() == Some(&request.project_id)
+            && self.status.media_id.as_deref() == Some(&request.media_id);
+        if same
+            && request.preserve_end
+            && request.seek_seconds.is_none()
+            && self.status.state == TransportState::Ended
+        {
+            if let Some(transport) = self
+                .transport
+                .as_mut()
+                .filter(|transport| transport.first == first && transport.end == end)
+            {
+                // A rate change alone leaves a completed range at its endpoint.
+                transport.end();
+                self.buffer = None;
+                self.status.generation = generation;
+                self.status.rate = request.rate;
+                self.status.position_seconds = self.status.end_seconds;
+                return (self.status.clone(), None);
+            }
+        }
+        let rate = f64::from(source_rate);
+        let position = (request.seek_seconds.unwrap_or(
+            if same && !(self.status.state == TransportState::Ended && request.play) {
+                self.status.position_seconds
+            } else {
+                first as f64 / rate
+            },
+        ) * rate)
+            .round() as u64;
+        let position = position.clamp(first, end);
+        let mut transport = PlaybackState::new(first, end, position);
+        if same {
+            if let Some(previous) = &self.transport {
+                transport.state = previous.state;
+                transport.start = previous.start.clamp(first, end);
+            }
+        }
+        if request.seek_seconds.is_some() {
+            transport.seek(position);
+        }
+        if request.play {
+            transport.play();
+        } else if !matches!(
+            transport.state,
+            TransportState::Stopped | TransportState::Ended
+        ) {
+            transport.pause();
+        }
+        // Prebuffering a stopped seek remains stopped until Play.
+        let position = transport.position;
+        (
+            self.begin_buffering(request, generation, transport, source_rate),
+            Some(position),
+        )
+    }
+
+    fn begin_buffering(
+        &mut self,
+        request: &PlaybackRequest,
+        generation: u64,
+        transport: PlaybackState,
+        source_rate: u32,
+    ) -> PlaybackStatus {
+        self.buffer = None;
+        self.cancel = Arc::new(AtomicBool::new(false));
+        self.source_rate = source_rate;
+        self.monitor_gain_db = request.monitor_gain_db;
+        let frames_per_second = f64::from(source_rate);
+        self.status = PlaybackStatus {
+            generation,
+            project_id: Some(request.project_id.clone()),
+            media_id: Some(request.media_id.clone()),
+            state: TransportState::Buffering,
+            rate: request.rate,
+            position_seconds: transport.position as f64 / frames_per_second,
+            start_seconds: transport.start.clamp(transport.first, transport.end) as f64
+                / frames_per_second,
+            first_seconds: transport.first as f64 / frames_per_second,
+            end_seconds: transport.end as f64 / frames_per_second,
+            ..Default::default()
+        };
+        self.transport = Some(transport);
+        self.status.clone()
+    }
     fn attach_buffer(&mut self, buffer: Arc<OutputBuffer>) -> Result<()> {
         buffer.set_monitor_gain_db(self.monitor_gain_db)?;
         self.buffer = Some(buffer);
@@ -652,7 +751,7 @@ fn run(work: &Work, control: &Mutex<Control>, epoch: &Arc<AtomicU64>) -> Result<
     }
     let device = Device::select(work.request.device_id.as_deref())?;
     let mode = effective_mode(&work.request);
-    let mut renderer = Renderer::new(
+    let mut renderer = Renderer::new_with_rate(
         SourceInfo {
             media_id: work.descriptor.id.clone(),
             sample_rate: work.descriptor.sample_rate,
@@ -668,6 +767,7 @@ fn run(work: &Work, control: &Mutex<Control>, epoch: &Arc<AtomicU64>) -> Result<
             start: work.position,
             looping: work.request.looping,
         },
+        work.request.rate,
     )?;
     let buffer = Arc::new(OutputBuffer::new(
         131072,
@@ -930,7 +1030,6 @@ pub(crate) fn configure_owned(
         first,
         end,
     } = prepare_configuration(&state, runtime_nonce.as_deref(), &request)?;
-    let rate = descriptor.sample_rate as f64;
     // Revalidate runtime identity after the lock-free DSP setup; serialize publication with project transitions.
     let project_guard = state.0.lock().map_err(|_| device_error("项目服务不可用"))?;
     check_owner(&state, project_guard.as_ref(), runtime_nonce.as_deref())?;
@@ -972,60 +1071,13 @@ pub(crate) fn configure_owned(
     }
     sample_clock(&mut c);
     c.cancel.store(true, Ordering::Release);
-    let same = c.status.project_id.as_deref() == Some(&request.project_id)
-        && c.status.media_id.as_deref() == Some(&request.media_id);
-    let position = (request.seek_seconds.unwrap_or(if same {
-        if c.status.state == TransportState::Ended && request.play {
-            first as f64 / rate
-        } else {
-            c.status.position_seconds
-        }
-    } else {
-        first as f64 / rate
-    }) * rate)
-        .round() as u64;
-    let position = position.clamp(first, end);
-    let mut transport = PlaybackState::new(first, end, position);
-    if same {
-        if let Some(previous) = &c.transport {
-            transport.state = previous.state;
-            transport.start = previous.start.clamp(first, end);
-        }
-    }
-    if request.seek_seconds.is_some() {
-        transport.seek(position);
-    }
-    if request.play {
-        transport.play();
-    } else if !matches!(
-        transport.state,
-        TransportState::Stopped | TransportState::Ended
-    ) {
-        transport.pause();
-    }
-    // Prebuffering a stopped seek remains stopped in the state machine until Play.
-    let position = transport.position;
-    let start = transport.start;
-    c.transport = Some(transport);
     state.3.source_revision.fetch_add(1, Ordering::AcqRel);
     let generation = state.3.epoch.fetch_add(1, Ordering::AcqRel) + 1;
-    let cancel = Arc::new(AtomicBool::new(false));
-    c.buffer = None;
-    c.cancel = cancel.clone();
-    c.source_rate = descriptor.sample_rate;
-    c.monitor_gain_db = request.monitor_gain_db;
-    c.status = PlaybackStatus {
-        generation,
-        project_id: Some(request.project_id.clone()),
-        media_id: Some(request.media_id.clone()),
-        state: TransportState::Buffering,
-        position_seconds: position as f64 / rate,
-        start_seconds: start.clamp(first, end) as f64 / rate,
-        first_seconds: first as f64 / rate,
-        end_seconds: end as f64 / rate,
-        ..Default::default()
+    let (status, position) =
+        c.reconfigure(&request, generation, first, end, descriptor.sample_rate);
+    let Some(position) = position else {
+        return Ok(status);
     };
-    let status = c.status.clone();
     let work = Work {
         state: state.clone(),
         request: request.clone(),
@@ -1040,7 +1092,7 @@ pub(crate) fn configure_owned(
         media_generation,
         generation,
         position,
-        cancel,
+        cancel: c.cancel.clone(),
         app,
     };
     *state
@@ -1061,6 +1113,130 @@ mod tests {
     fn document() -> ProjectDocument {
         ProjectDocument::from_json(include_str!("../../../tests/fixtures/document-v3.json"))
             .unwrap()
+    }
+
+    fn playback_request() -> serde_json::Value {
+        serde_json::json!({
+            "projectId": "project", "mediaId": "media", "mode": { "mode": "original" },
+            "bypass": false, "looping": false, "volume": 1.0, "monitorGainDb": 0.0,
+            "deviceId": null, "seekSeconds": null, "play": true,
+        })
+    }
+
+    #[test]
+    fn playback_request_accepts_omitted_and_known_rates_and_rejects_invalid_values() {
+        let mut request = playback_request();
+        let parse = |request: &serde_json::Value| {
+            serde_json::from_value::<PlaybackRequest>(request.clone())
+        };
+        assert_eq!(parse(&request).unwrap().rate, PlaybackRate::Normal);
+        for (wire, rate) in [
+            ("normal", PlaybackRate::Normal),
+            ("half", PlaybackRate::Half),
+        ] {
+            request["rate"] = serde_json::json!(wire);
+            assert_eq!(parse(&request).unwrap().rate, rate);
+        }
+        for rate in [
+            serde_json::json!("fast"),
+            serde_json::Value::Null,
+            serde_json::json!(0.5),
+        ] {
+            request["rate"] = rate;
+            assert!(parse(&request).is_err());
+        }
+    }
+
+    #[test]
+    fn default_status_reports_normal_rate() {
+        let status = serde_json::to_value(PlaybackStatus::default()).unwrap();
+        assert_eq!(status["rate"], "normal");
+    }
+
+    #[test]
+    fn rate_continuity_preserves_natural_end_but_replay_and_explicit_seek_start_playback() {
+        let normal: PlaybackRequest = serde_json::from_value(playback_request()).unwrap();
+        assert!(!normal.preserve_end);
+        for (preserve_end, seek_seconds, expected_position, starts_worker) in [
+            (true, None, 200, false),
+            (false, None, 25, true),
+            (true, Some(1.0), 100, true),
+        ] {
+            let mut request_json = playback_request();
+            request_json["preserveEnd"] = serde_json::json!(preserve_end);
+            request_json["rate"] = serde_json::json!("half");
+            request_json["seekSeconds"] = serde_json::json!(seek_seconds);
+            let request: PlaybackRequest = serde_json::from_value(request_json).unwrap();
+            let mut c = Control::default();
+            let mut transport = PlaybackState::new(25, 200, 50);
+            transport.play();
+            transport.end();
+            c.begin_buffering(&normal, 1, transport, 100);
+            c.ready();
+            assert_eq!(c.status.state, TransportState::Ended);
+            let (status, worker_position) = c.reconfigure(&request, 2, 25, 200, 100);
+            assert_eq!(worker_position, starts_worker.then_some(expected_position));
+            assert_eq!(status.position_seconds, expected_position as f64 / 100.0);
+            assert_eq!(status.generation, 2);
+            assert_eq!(status.rate, PlaybackRate::Half);
+            c.ready();
+            assert_eq!(
+                c.status.state,
+                if starts_worker {
+                    TransportState::Playing
+                } else {
+                    TransportState::Ended
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn configured_rate_survives_buffering_ready_control_and_worker_failure() {
+        let mut request = playback_request();
+        request["rate"] = serde_json::json!("half");
+        let request: PlaybackRequest = serde_json::from_value(request).unwrap();
+        let runtime = PlaybackRuntime::default();
+        let generation = 1;
+        let mut transport = PlaybackState::new(25, 200, 50);
+        transport.play();
+        let (buffering, cancel) = {
+            let mut control = runtime.control.lock().unwrap();
+            let buffering = control.begin_buffering(&request, generation, transport, 100);
+            control.ready();
+            (buffering, control.cancel.clone())
+        };
+        assert_eq!(buffering.state, TransportState::Buffering);
+        assert_eq!(buffering.position_seconds, 0.5);
+        assert_eq!(buffering.first_seconds, 0.25);
+        assert_eq!(buffering.end_seconds, 2.0);
+        assert_eq!(serde_json::to_value(buffering).unwrap()["rate"], "half");
+
+        let monitor = runtime
+            .monitor(&MonitorGainRequest {
+                project_id: request.project_id,
+                media_id: request.media_id,
+                generation,
+                monitor_gain_db: -6.0,
+            })
+            .unwrap();
+        assert_eq!(monitor.state, TransportState::Playing);
+        assert_eq!(serde_json::to_value(monitor).unwrap()["rate"], "half");
+        let paused = runtime.pause().unwrap();
+        assert_eq!(paused.state, TransportState::Paused);
+        assert_eq!(serde_json::to_value(paused).unwrap()["rate"], "half");
+
+        let error = device_error("PCM read failed");
+        let failed = fail_current(&runtime.control, generation, &cancel, error.clone()).unwrap();
+        assert_eq!(failed.state, TransportState::Error);
+        assert_eq!(failed.error, Some(error));
+        let event = serde_json::to_value(failed).unwrap();
+        assert_eq!(event["rate"], "half");
+        assert_eq!(event["error"]["retryable"], true);
+        assert!(event["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("PCM read failed"));
     }
     #[test]
     fn queued_playback_work_yields_and_rechecks_owner_after_project_lock_wait() {

@@ -80,6 +80,8 @@ pub fn run() {
             commands::project::save_project_as,
             commands::project::save_project_as_controlled,
             commands::project::close_project,
+            commands::wav_export::wav_export_preview,
+            commands::wav_export::wav_export,
             commands::exchange::export_path_preview,
             commands::exchange::export_annotations,
             commands::exchange::export_bundle,

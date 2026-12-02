@@ -15,3 +15,4 @@ pub mod purge;
 pub mod recycle;
 pub mod examples;
 pub mod inspection;
+pub mod wav_export;

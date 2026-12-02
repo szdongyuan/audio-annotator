@@ -63,6 +63,13 @@ fn conflict() -> AppError {
         "Shared author baseline changed",
     )
 }
+#[derive(PartialEq, Eq)]
+pub struct WavExportMetadataStamp {
+    manifest: Option<atomic::ReadStamp>,
+    organization: Option<atomic::ReadStamp>,
+    recycle: Option<atomic::ReadStamp>,
+}
+
 struct ReadBudget {
     remaining: usize,
     exhausted: bool,
@@ -96,6 +103,21 @@ impl CollaborationRepository {
             error
         })
     }
+    /// Follow the writer commit order without creating or opening the lock for writing.
+    pub fn read_commit_guard(&self) -> Result<Option<File>> {
+        atomic::read_shared_lock(&self.root.join("catalog/.commit.lock"))
+    }
+
+    /// Cheap change detection while a read commit guard is held. Callers validate
+    /// the live heads on first use and whenever the stamp changes.
+    pub fn wav_export_metadata_stamp(&self) -> Result<WavExportMetadataStamp> {
+        Ok(WavExportMetadataStamp {
+            manifest: atomic::read_stamp(&self.root.join("collaboration.json"))?,
+            organization: atomic::read_stamp(&self.metadata_root.join("organization.json"))?,
+            recycle: atomic::read_stamp(&self.metadata_root.join("recycle.json"))?,
+        })
+    }
+
     pub(super) fn reject_retired_media<'a>(
         &self,
         ids: impl IntoIterator<Item = &'a str>,
