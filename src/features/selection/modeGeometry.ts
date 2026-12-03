@@ -1,5 +1,6 @@
 import type { Region } from '../../bridge/types';
 import { drawRegion, type Point } from '../annotations/selection';
+import { clamp } from '../spectrogram/coordinates';
 import type { AnnotationMode, SelectionTemplate, TemplateAnchor } from './annotationMode';
 
 export type ConstrainedMode = Exclude<AnnotationMode, 'free'>;
@@ -9,8 +10,7 @@ export type DrawMode =
   | { mode: 'template'; template: SelectionTemplate };
 export interface SelectionPreview {
   region: Region | null;
-  invalid?: boolean;
-  anchorSeconds?: number;
+  anchorFraction?: number;
 }
 
 export function drawSelection(
@@ -23,24 +23,22 @@ export function drawSelection(
       : null,
   };
   const { template } = tool;
-  const anchorSeconds = pointer.seconds;
-  const offset = anchorFraction[template.anchor] * template.durationSeconds;
-  const region = templatePreview({
-    mediaId, channelIndex: channel, startSeconds: anchorSeconds - offset,
-    endSeconds: anchorSeconds + (template.durationSeconds - offset), lowHz: template.lowHz, highHz: template.highHz,
-  }, duration, nyquist);
+  if (start.seconds < 0 || start.seconds > duration || template.highHz > nyquist) return { region: null };
+  const anchorFraction = templateAnchors[template.anchor];
+  const bounds = templateTimeBounds(pointer.seconds - anchorFraction * template.durationSeconds, template.durationSeconds, duration);
+  if (bounds.startSeconds >= bounds.endSeconds) return { region: null };
   return {
-    ...region, anchorSeconds, invalid: start.seconds < 0 || start.seconds > duration || region.invalid,
+    region: { mediaId, channelIndex: channel, ...bounds, lowHz: template.lowHz, highHz: template.highHz },
+    anchorFraction,
   };
 }
 
-const anchorFraction: Record<TemplateAnchor, number> = { start: 0, center: 0.5, end: 1 };
+const templateAnchors: Record<TemplateAnchor, number> = { start: 0, center: 0.5, end: 1 };
 
-export function templatePreview(region: Region, duration: number, nyquist: number): SelectionPreview {
-  // Allow roundoff at the exact boundary without shifting a template that really exceeds it.
-  const tolerance = 2 * Number.EPSILON * Math.max(duration, 1);
-  const startSeconds = region.startSeconds < 0 && region.startSeconds >= -tolerance ? 0 : region.startSeconds;
-  const endSeconds = region.endSeconds > duration && region.endSeconds <= duration + tolerance ? duration : region.endSeconds;
-  const invalid = startSeconds < 0 || endSeconds > duration || startSeconds >= endSeconds || region.highHz > nyquist;
-  return { region: { ...region, startSeconds, endSeconds }, invalid };
+export function templateTimeBounds(requestedStart: number, requestedLength: number, duration: number) {
+  const length = Math.min(requestedLength, duration);
+  const lastStart = duration - length;
+  const startSeconds = clamp(requestedStart, 0, lastStart);
+  const endSeconds = startSeconds === lastStart ? duration : startSeconds + length;
+  return { startSeconds, endSeconds };
 }

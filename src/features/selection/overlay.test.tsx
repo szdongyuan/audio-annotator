@@ -89,28 +89,49 @@ it('uses the fixed midpoint in the preview and moves a temporary template withou
   s.pointer('pointerDown', 500, y); s.pointer('pointerMove', 600, y - 100); s.pointer('pointerUp', 600, y - 100);
   expect(s.ui().selection?.region).toMatchObject({ startSeconds: 1, endSeconds: 1.5, lowHz: 1000, highHz: 5000 });
   s.pointer('pointerDown', 600, y); s.pointer('pointerMove', 900, y);
-  expect(s.surface.querySelector('[data-temporary-selection].is-invalid')).not.toBeNull();
+  expect(s.surface.querySelector<HTMLElement>('[data-temporary-selection]')?.style.left).toBe('75%');
   s.pointer('pointerUp', 900, y);
-  expect(s.ui().selection?.region).toMatchObject({ startSeconds: 1, endSeconds: 1.5, lowHz: 1000, highHz: 5000 });
-  expect(screen.getByRole('status')).toHaveTextContent('选区超出音频范围');
+  expect(s.ui().selection?.region).toMatchObject({ startSeconds: 1.5, endSeconds: 2, lowHz: 1000, highHz: 5000 });
+  s.pointer('pointerDown', 800, y); s.pointer('pointerMove', 100, y); s.pointer('pointerUp', 100, y);
+  expect(s.ui().selection?.region).toMatchObject({ startSeconds: 0, endSeconds: 0.5, lowHz: 1000, highHz: 5000 });
+  expect(screen.queryByRole('status')).not.toBeInTheDocument();
   fireEvent.keyDown(s.surface, { key: 'Escape' });
   expect(s.ui().selection).toBeNull();
   s.finish();
 });
 
-it('rejects a fixed template outside the audio, including a drag started in linked-time blank space', () => {
+it.each([['start', '0%'], ['center', '50%'], ['end', '100%']] as const)('pins a %s-anchored template to both time boundaries', (anchor, position) => {
   const s = mounted(false, { view: { endSeconds: 4 } });
   s.doc.annotations = [];
   fireEvent.keyDown(s.surface, { altKey: true, key: '3' });
-  for (const [startX, endX] of [[280, 120], [700, 300]]) {
-    s.pointer('pointerDown', startX, 200); s.pointer('pointerMove', endX, 250);
-    expect(s.surface.querySelector('.is-preview.is-invalid')).not.toBeNull();
+  act(() => s.ui().annotationMode.applyTemplate({ durationSeconds: 0.5, lowHz: 1000, highHz: 5000, anchor }));
+  for (const [endX, startSeconds, endSeconds] of [[50, 0, 0.5], [650, 1.5, 2]]) {
+    s.pointer('pointerDown', 280, 200); s.pointer('pointerMove', endX, 250);
+    const preview = s.surface.querySelector<HTMLElement>('.is-preview');
+    expect(preview?.style.left).toBe(`${startSeconds / 4 * 100}%`);
+    expect(preview?.querySelector<HTMLElement>('.template-anchor')?.style.left).toBe(position);
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
     s.pointer('pointerUp', endX, 250);
-    expect(s.ui().selection).toBeNull();
+    expect(s.ui().selection?.region).toMatchObject({ startSeconds, endSeconds, lowHz: 1000, highHz: 5000 });
+    act(() => s.ui().state.select(null));
   }
+  s.finish();
+});
+
+it('fills short audio with an oversized fixed-time template and ignores drags started in linked-time blank space', () => {
+  const s = mounted(false, { view: { endSeconds: 4 } });
+  s.doc.annotations = [];
+  fireEvent.keyDown(s.surface, { altKey: true, key: '3' });
+  act(() => s.ui().annotationMode.applyTemplate({ durationSeconds: 3, lowHz: 1000, highHz: 5000, anchor: 'center' }));
+  s.pointer('pointerDown', 700, 200); s.pointer('pointerMove', 300, 250); s.pointer('pointerUp', 300, 250);
+  expect(s.ui().selection).toBeNull();
+  s.pointer('pointerDown', 240, 200); s.pointer('pointerMove', 320, 250); s.pointer('pointerUp', 320, 250);
+  expect(s.ui().selection?.region).toMatchObject({ startSeconds: 0, endSeconds: 2, lowHz: 1000, highHz: 5000 });
+  act(() => s.ui().state.select(null));
   act(() => s.ui().annotationMode.applyTemplate({ durationSeconds: 0.5, lowHz: 25000, highHz: 30000, anchor: 'center' }));
   s.pointer('pointerDown', 260, 200); s.pointer('pointerUp', 320, 250);
   expect(s.ui().selection).toBeNull();
+  expect(screen.queryByRole('status')).not.toBeInTheDocument();
   s.pointer('pointerDown', 300, 200); s.pointer('pointerUp', 300, 200);
   expect(s.setCue).toHaveBeenLastCalledWith(s.active, s.doc.media[0].id, 1);
   expect(s.applyChange).not.toHaveBeenCalled();
