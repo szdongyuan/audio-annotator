@@ -103,6 +103,16 @@ it('sorts a flat list by filenames across folders and uses that order for arrows
   expect(JSON.stringify(c.snapshot)).toBe(originalOrganization);
 });
 
+it('ignores whitespace-only searches and surrounding whitespace in the flat list', () => {
+  render(<MediaList {...props} organization={controller()} actorId={actor} />);
+  mode('flat');
+  const search = screen.getByLabelText('搜索音频');
+  fireEvent.change(search, { target: { value: ' 　' } });
+  expect(rows()).toEqual(files.map(file => file.id));
+  fireEvent.change(search, { target: { value: ' audio-1.wav　' } });
+  expect(rows()).toEqual([files[1].id]);
+});
+
 it('flattens selected directory descendants and all audio without changing organization, sources or import selection', () => {
   const c = controller(), before = JSON.stringify({ organization: c.snapshot, media: files });
   render(<MediaList {...props} organization={c} actorId={actor} />);

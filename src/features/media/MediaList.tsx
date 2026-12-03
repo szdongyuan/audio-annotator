@@ -176,7 +176,7 @@ function MediaListBody({ projectId, runtimeNonce, projectOwner, readOnlyProject 
         flatMenuFocus.current = null;
         if (c === pending.owner && display.mode === 'flat' && displayScope === pending.folderId && flatScopeInput.current && canFocusDestination(flatScopeInput.current)) flatScopeInput.current.focus();
     }, [c, display.mode, displayScope]);
-    const hidden = useMemo(() => new Set(hiddenMediaIds), [hiddenMediaIds]), query = search.toLocaleLowerCase();
+    const hidden = useMemo(() => new Set(hiddenMediaIds), [hiddenMediaIds]), query = search.trim().toLocaleLowerCase();
     const trash=new Set(recycle?.snapshot?.trashed.map(m=>m.mediaId)??[]);
     const menuMedia = menu?.media ? media.find(m => m.id === menu.media!.id) : undefined;
     const menuFolder = menu?.folderId ? index.folders.get(menu.folderId) : undefined;
