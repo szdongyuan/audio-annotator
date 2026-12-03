@@ -1,7 +1,8 @@
 import type { ClassificationTarget } from '../annotations/classification';
 import type { ProjectDocument, Region } from '../../bridge/types';
+import type { ConstrainedMode } from './modeGeometry';
 export type ObjectRef = { kind: 'annotation' | 'mask'; id: string };
-export type Selection = { region: Region; object: ObjectRef | null };
+export type Selection = { region: Region; object: ObjectRef | null; constraint?: ConstrainedMode };
 export const sameRegion = (a: Region, b: Region) => a.mediaId === b.mediaId && a.channelIndex === b.channelIndex && a.startSeconds === b.startSeconds && a.endSeconds === b.endSeconds && a.lowHz === b.lowHz && a.highHz === b.highHz;
 export function validRegion(doc: ProjectDocument, r: Region) {
   const m = doc.media.find(m => m.id === r.mediaId);
