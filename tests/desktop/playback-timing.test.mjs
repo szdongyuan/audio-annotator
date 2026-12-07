@@ -32,7 +32,22 @@ const check=(name,passed,detail)=>{report.checks.push({name,passed,detail});asse
 const quantile=(a,q)=>a.length?[...a].sort((a,b)=>a-b)[Math.ceil(a.length*q)-1]:null;
 function observe(){
  const p=window.__playbackTiming={events:[],frames:[],cursors:[],longTasks:[],errors:[],polls:[],phase:'setup'};
- if(window.__profilePlaybackPolls){const original=window.__TAURI_INTERNALS__.invoke,last={};window.__TAURI_INTERNALS__.invoke=async function(command,args,...rest){const at=performance.now(),value=await original.call(this,command,args,...rest);if(['collaboration_refresh','collaboration_status','collaboration_preferences'].includes(command)){const changed=[];for(const key of Object.keys(value)){const signature=JSON.stringify(value[key]);if(last[key]!==signature)changed.push(key);last[key]=signature;}p.polls.push({at,returned:performance.now(),phase:p.phase,command,changed,revision:value.retirement?.snapshot.document.revision});}return value;};}
+ const originalFetch=window.fetch,last={};
+ window.fetch=function(resource,options){
+  const command=decodeURIComponent(String(resource).split('/').at(-1));
+  const progress=command==='playback_progress_sample';
+  const polling=window.__profilePlaybackPolls&&['collaboration_refresh','collaboration_status','collaboration_preferences'].includes(command);
+  const at=performance.now(),response=originalFetch.call(this,resource,options);
+  if(progress||polling)void response.then(async result=>{
+   const value=await result.clone().json(),returned=performance.now();
+   if(progress&&value)p.events.push({at:returned,phase:p.phase,...value});
+   if(polling&&value){
+    const changed=[];for(const key of Object.keys(value)){const signature=JSON.stringify(value[key]);if(last[key]!==signature)changed.push(key);last[key]=signature;}
+    p.polls.push({at,returned,phase:p.phase,command,changed,revision:value.retirement?.snapshot.document.revision});
+   }
+  }).catch(()=>{});
+  return response;
+ };
  window.addEventListener('error',e=>p.errors.push(e.message));
  window.addEventListener('unhandledrejection',e=>p.errors.push(String(e.reason)));
  new PerformanceObserver(list=>p.longTasks.push(...list.getEntries().map(e=>({at:e.startTime,duration:e.duration,phase:p.phase})))).observe({type:'longtask'});
@@ -40,7 +55,7 @@ function observe(){
  const record=()=>{const e=document.querySelector('.audio-playhead');if(e)p.cursors.push({at:performance.now(),left:e.style.transform?parseFloat(e.style.transform.slice(12)):parseFloat(e.style.left)*plotWidth/100,phase:p.phase});};
  new MutationObserver(records=>{if(records.some(r=>r.target.matches?.('.audio-playhead')))record();}).observe(document.body,{subtree:true,attributes:true,attributeFilter:['style']});
  let previous=performance.now();const frame=now=>{p.frames.push({at:now,gap:now-previous,phase:p.phase});previous=now;requestAnimationFrame(frame);};requestAnimationFrame(frame);
- const handler=window.__TAURI_INTERNALS__.transformCallback(event=>p.events.push({at:performance.now(),phase:p.phase,...event.payload}));
+ const handler=window.__TAURI_INTERNALS__.transformCallback(event=>{if(event.payload)p.events.push({at:performance.now(),phase:p.phase,...event.payload});});
  return window.__TAURI_INTERNALS__.invoke('plugin:event|listen',{event:'playback-progress',target:{kind:'Any'},handler});
 }
 async function setValue(selector,value){await h.evaluate('const e=document.querySelector(arguments[0]);Object.getOwnPropertyDescriptor(e.tagName==="SELECT"?HTMLSelectElement.prototype:HTMLInputElement.prototype,"value").set.call(e,arguments[1]);e.dispatchEvent(new Event("input",{bubbles:true}));e.dispatchEvent(new Event("change",{bubbles:true}));',selector,String(value));}

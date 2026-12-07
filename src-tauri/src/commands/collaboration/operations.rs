@@ -159,15 +159,12 @@ pub async fn status(state: &AppState) -> Result<Status> {
 // Capture only local authority under AppState. Preparation reads the share and
 // private proof candidates without holding either native owner mutex.
 pub(crate) fn converge_retirement(state: &AppState, expected: &Expected) -> Result<()> {
-    let (repo, source) = {
+    let repo = {
         let current = state.0.lock().map_err(|_| runtime::unavailable())?;
         let project = current.as_ref().ok_or_else(runtime::stale)?;
         let r = state.6.current.lock().map_err(|_| runtime::unavailable())?;
         expected.check(project, &r, false)?;
-        (
-            r.repo.clone().ok_or_else(runtime::stale)?,
-            project.workspace()?.catalog_source(),
-        )
+        r.repo.clone().ok_or_else(runtime::stale)?
     };
     #[cfg(test)]
     {
@@ -176,6 +173,24 @@ pub(crate) fn converge_retirement(state: &AppState, expected: &Expected) -> Resu
             hook();
         }
     }
+    // Retirement changes the project entry. Leave ordinary catalog growth and
+    // author validation to the full shared snapshot later in this refresh.
+    if repo.entry_is_current()? {
+        return Ok(());
+    }
+    let source = {
+        let current = state.0.lock().map_err(|_| runtime::unavailable())?;
+        let project = current.as_ref().ok_or_else(runtime::stale)?;
+        let r = state.6.current.lock().map_err(|_| runtime::unavailable())?;
+        expected.check(project, &r, false)?;
+        if r.repo
+            .as_ref()
+            .is_none_or(|current| !Arc::ptr_eq(current, &repo))
+        {
+            return Err(runtime::stale());
+        }
+        project.workspace()?.catalog_source()
+    };
     let fresh = CollaborationRepository::open(repo.root())?;
     if fresh.manifest_identity() == repo.manifest_identity() {
         return Ok(());
@@ -209,10 +224,10 @@ pub(crate) fn current_expected(state: &AppState, nonce: &str) -> Result<Expected
     if r.nonce != nonce {
         return Err(runtime::stale());
     }
-    let document = p.snapshot()?.document;
+    let document = p.current_document()?;
     Ok(Expected {
         runtime_nonce: r.nonce.clone(),
-        project_id: document.project_id,
+        project_id: document.project_id.clone(),
         expected_revision: document.revision,
     })
 }

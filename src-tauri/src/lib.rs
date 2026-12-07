@@ -150,6 +150,7 @@ pub fn run() {
             commands::playback::playback_configure,
             commands::playback::playback_control,
             commands::playback::playback_status,
+            commands::playback::playback_progress_sample,
             commands::playback::playback_monitor_gain,
         ])
         .run(context)

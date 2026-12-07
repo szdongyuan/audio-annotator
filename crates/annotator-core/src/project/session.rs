@@ -23,12 +23,10 @@ impl ProjectSession {
         &mut self,
         retired: &std::collections::HashSet<String>,
     ) -> Result<()> {
-        for document in std::iter::once(&mut self.document)
-            .chain(&mut self.history.undo)
-            .chain(&mut self.history.redo)
-        {
+        for document in std::iter::once(&mut self.document).chain(self.history.documents_mut()) {
             crate::collaboration::purge::projection::project_document(document, retired)?;
         }
+        self.history.rebudget();
         self.history.break_merge();
         Ok(())
     }
@@ -36,12 +34,10 @@ impl ProjectSession {
         &mut self,
         manifest: &crate::collaboration::CollaborationManifest,
     ) -> Result<()> {
-        for document in std::iter::once(&mut self.document)
-            .chain(&mut self.history.undo)
-            .chain(&mut self.history.redo)
-        {
+        for document in std::iter::once(&mut self.document).chain(self.history.documents_mut()) {
             crate::collaboration::catalog_workspace::extend_document(document, manifest)?;
         }
+        self.history.rebudget();
         if self.document.revision >= validation::MAX_SAFE_INTEGER {
             return Err(AppError::new(
                 ErrorCode::ResourceLimit,
@@ -55,16 +51,14 @@ impl ProjectSession {
         Ok(())
     }
     pub(super) fn rebase_sources(&mut self, root: &std::path::Path) {
-        for document in std::iter::once(&mut self.document)
-            .chain(&mut self.history.undo)
-            .chain(&mut self.history.redo)
-        {
+        for document in std::iter::once(&mut self.document).chain(self.history.documents_mut()) {
             for media in &mut document.media {
                 if std::path::Path::new(&media.source_ref).is_relative() {
                     media.source_ref = root.join(&media.source_ref).to_string_lossy().into_owned();
                 }
             }
         }
+        self.history.rebudget();
     }
     pub fn new(document: ProjectDocument) -> Result<Self> {
         document.validate()?;
@@ -80,8 +74,8 @@ impl ProjectSession {
     pub fn snapshot(&self) -> ProjectSnapshot {
         ProjectSnapshot {
             document: self.document.clone(),
-            can_undo: !self.history.undo.is_empty(),
-            can_redo: !self.history.redo.is_empty(),
+            can_undo: self.history.checkpoint(false).is_some(),
+            can_redo: self.history.checkpoint(true).is_some(),
         }
     }
     fn check_revision(&self, project_id: &str, revision: u64) -> Result<()> {
@@ -137,8 +131,7 @@ impl ProjectSession {
         }
         self.advance(&mut next)?;
         if change.records_history() {
-            self.history
-                .record(self.document.clone(), change.merge_identity());
+            self.history.record(&self.document, change.merge_identity());
         }
         self.document = next;
         Ok(self.snapshot())
@@ -151,13 +144,9 @@ impl ProjectSession {
     }
     fn restore(&mut self, project_id: &str, revision: u64, redo: bool) -> Result<ProjectSnapshot> {
         self.check_revision(project_id, revision)?;
-        let stack = if redo {
-            &self.history.redo
-        } else {
-            &self.history.undo
-        };
-        let mut next = stack
-            .last()
+        let mut next = self
+            .history
+            .checkpoint(redo)
             .cloned()
             .ok_or_else(|| AppError::invalid("No history available"))?;
         // View/mix are persistent preferences, not content history. Restore a removed
@@ -170,14 +159,7 @@ impl ProjectSession {
         next.view_state = self.document.view_state.clone();
         clean_view(&mut next);
         self.advance(&mut next)?;
-        if redo {
-            self.history.redo.pop();
-            self.history.undo.push(self.document.clone());
-        } else {
-            self.history.undo.pop();
-            self.history.redo.push(self.document.clone());
-        }
-        self.history.break_merge();
+        self.history.restored(&self.document, redo);
         self.document = next;
         Ok(self.snapshot())
     }
@@ -232,7 +214,7 @@ fn clean_view(doc: &mut ProjectDocument) {
 fn apply(doc: &mut ProjectDocument, change: &Change) -> Result<()> {
     match change {
         Change::ImportMediaBatch { .. } => {
-            return Err(AppError::invalid("Batch import requires a shared project"))
+            return Err(AppError::invalid("Batch import requires a shared project"));
         }
         Change::ImportMedia { media } => {
             doc.media.push(media.clone());

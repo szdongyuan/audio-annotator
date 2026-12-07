@@ -45,6 +45,39 @@ export function parsePlaybackStatus(value:unknown):PlaybackStatus {
  const status=value as PlaybackStatus;
  return hasRate?status:{...status,rate:'normal'};
 }
+
+let progressSample: Promise<PlaybackStatus | null> | undefined;
+function readProgressSample() {
+  progressSample ??= runtimeInvoke()<unknown>('playback_progress_sample')
+    .then(value => value === null ? null : parsePlaybackStatus(value))
+    .catch(() => null)
+    .finally(() => { progressSample = undefined; });
+  return progressSample;
+}
+
+async function listenProgress(callback: (status: PlaybackStatus) => void) {
+  let alive = true, pending = false, terminalVersion = 0;
+  const unlisten = await listen<unknown>('playback-progress', ({ payload }) => {
+    if (!alive) return;
+    if (payload === null) {
+      if (pending) return;
+      pending = true;
+      const version = terminalVersion;
+      void readProgressSample().then(status => {
+        pending = false;
+        if (alive && status && version === terminalVersion) callback(status);
+      });
+      return;
+    }
+    let status: PlaybackStatus;
+    try { status = parsePlaybackStatus(payload); }
+    catch { return; }
+    terminalVersion++;
+    callback(status);
+  });
+  return () => { alive = false; unlisten(); };
+}
+
 export function createPlaybackClient(runtimeNonce?: string) {
  const invoke = runtimeInvoke(runtimeNonce);
 return {
@@ -58,12 +91,7 @@ return {
  },
  monitorGain:async(request:MonitorGainRequest)=>{parseMonitorGainRequest(request);const status=parsePlaybackStatus(await invoke<unknown>('playback_monitor_gain',{request}));requireValid(status.projectId===request.projectId&&status.mediaId===request.mediaId&&status.generation===request.generation);return status;},
  control:async(action:'pause'|'stop'|'reset')=>parsePlaybackStatus(await invoke<unknown>('playback_control',{action})),
- listen:(callback:(status:PlaybackStatus)=>void)=>listen<unknown>('playback-progress',event=>{
-  let status:PlaybackStatus;
-  try { status=parsePlaybackStatus(event.payload); }
-  catch { return; } // Malformed events cannot update an existing subscription.
-  callback(status);
- }),
+ listen:listenProgress,
 };
 
 }

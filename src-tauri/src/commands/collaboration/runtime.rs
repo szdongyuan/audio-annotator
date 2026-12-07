@@ -312,7 +312,7 @@ pub struct Expected {
 }
 impl Expected {
     pub fn check(&self, project: &LocalProject, runtime: &Runtime, saved: bool) -> Result<()> {
-        let d = project.snapshot()?.document;
+        let d = project.current_document()?;
         if runtime.nonce != self.runtime_nonce
             || d.project_id != self.project_id
             || d.revision != self.expected_revision
@@ -425,7 +425,7 @@ pub fn status_for_runtime(
         format_version: 1,
         runtime_nonce: r.nonce.clone(),
         project_id: project
-            .and_then(|p| p.snapshot().ok().map(|s| s.document.project_id))
+            .and_then(|p| p.current_document().ok().map(|d| d.project_id.clone()))
             .or_else(|| workspace.map(|w| w.manifest().project_id.clone())),
         shared: workspace.is_some(),
         actor: workspace.and_then(|w| w.actor().cloned()),
