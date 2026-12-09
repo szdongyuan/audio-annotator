@@ -207,6 +207,25 @@ fn classify(paths: &[String], shared: bool) -> Result<DropKind> {
     }
 }
 
+pub(super) fn temporary_zip_name(path: &str) -> Result<String> {
+    if classify(&[path.to_owned()], true)? != DropKind::Zip {
+        return Err(AppError::invalid("请拖入包含音频的 ZIP"));
+    }
+    let name: String = Path::new(path)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("临时项目")
+        .trim()
+        .chars()
+        .take(128)
+        .collect();
+    Ok(if name.is_empty() {
+        "临时项目".into()
+    } else {
+        name
+    })
+}
+
 async fn preflight(
     state: &AppState,
     session: DropSession,

@@ -11,11 +11,15 @@ type NativeDrop = Parameters<Parameters<ReturnType<typeof getCurrentWebview>['on
 type Gesture = { owner: ActiveProject; session: Promise<DropSession>; cancelled: boolean; epoch: number };
 type Flight = { owner: ActiveProject; epoch: number };
 const messageOf = (error: unknown) => typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string' ? error.message : '无法检查拖入来源，请重新拖入。';
-const modalOpen = () => [...document.querySelectorAll<HTMLDialogElement>('dialog[open]')].some(isNativeModal) || !!document.querySelector('[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"], .dialog-backdrop');
+const modalOpen = (allowRestore = false) => [...document.querySelectorAll<HTMLDialogElement>('dialog[open]')].some(isNativeModal)
+    || [...document.querySelectorAll('[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"], .dialog-backdrop')]
+        .some(element => !allowRestore || !element.matches('.restore-session-dialog, .dialog-backdrop:has(> .restore-session-dialog)'));
+const zipPath = (paths: string[]) => paths.length === 1 && /\.zip$/i.test(paths[0]) ? paths[0] : null;
 
 export function useNativeDrop(project: ProjectLifecycleUI, media: MediaUI) {
     const latest = useRef({ project, media }); latest.current = { project, media };
     const gesture = useRef<Gesture | null>(null), inFlight = useRef<Flight | null>(null), epoch = useRef(0);
+    const emptyGesture = useRef<{ epoch: number; path: string } | null>(null);
     const scope = useRef({ owner: project.active, busy: project.busy, close: project.closePending, recovery: project.recovery });
     if (scope.current.owner !== project.active || scope.current.busy !== project.busy || scope.current.close !== project.closePending || scope.current.recovery !== project.recovery) {
         epoch.current++; scope.current = { owner: project.active, busy: project.busy, close: project.closePending, recovery: project.recovery };
@@ -29,7 +33,12 @@ export function useNativeDrop(project: ProjectLifecycleUI, media: MediaUI) {
         targetValue.current = next; setTarget(next);
     };
     const updateMessage = (next: string) => { if (messageValue.current !== next) { messageValue.current = next; setMessage(next); } };
-    const invalidateGesture = () => { if (gesture.current) gesture.current.cancelled = true; gesture.current = null; updateTarget(null); };
+    const invalidateGesture = () => { if (gesture.current) gesture.current.cancelled = true; gesture.current = null; emptyGesture.current = null; updateTarget(null); };
+    const emptyReason = () => {
+        const p = latest.current.project;
+        if (p.active || p.busy || p.closePending || p.recovery) return '项目正在切换或恢复，请完成当前操作后重新拖入。';
+        return modalOpen(true) ? '请先关闭当前窗口，再拖入音频。' : '';
+    };
     const reason = (ownFlight?: Flight) => {
         const { project: p, media: m } = latest.current, owner = p.active, flight = inFlight.current;
         if (p.busy || p.closePending || p.recovery || owner?.lifecycle.admissionClosed) return '项目正在切换或恢复，请完成当前操作后重新拖入。';
@@ -61,12 +70,28 @@ export function useNativeDrop(project: ProjectLifecycleUI, media: MediaUI) {
         if (event.type === 'enter') {
             invalidateGesture();
             const why = reason(), owner = latest.current.project.active;
+            const path = zipPath(event.paths);
+            if (!owner && path) {
+                const blocked = emptyReason();
+                if (!blocked) emptyGesture.current = { epoch: epoch.current, path };
+                updateMessage(blocked);
+                return;
+            }
             if (why || !owner) { updateMessage(why); return; }
             const g: Gesture = { owner, cancelled: false, epoch: epoch.current, session: captureDropSession(owner.store.snapshot.document.projectId) };
             void g.session.catch(() => {});
             gesture.current = g; updateHit(event.position.x, event.position.y); return;
         }
-        if (event.type === 'leave') { if (gesture.current) invalidateGesture(); return; }
+        if (event.type === 'leave') { if (gesture.current || emptyGesture.current) invalidateGesture(); return; }
+        if (event.type === 'drop' && emptyGesture.current) {
+            const start = emptyGesture.current;
+            emptyGesture.current = null;
+            if (start.epoch !== epoch.current || start.path !== zipPath(event.paths)) return;
+            const blocked = emptyReason();
+            if (blocked) { updateMessage(blocked); return; }
+            void latest.current.project.openTemporaryZip(start.path);
+            return;
+        }
         const g = gesture.current;
         if (!g || !valid(g)) { if (g) { updateMessage(reason() || '项目会话已变化，请重新拖入。'); invalidateGesture(); } return; }
         if (event.type === 'over') { updateHit(event.position.x, event.position.y); return; }
@@ -94,6 +119,7 @@ export function useNativeDrop(project: ProjectLifecycleUI, media: MediaUI) {
     useEffect(() => {
         let retired = false;
         if (gesture.current && gesture.current.epoch !== epoch.current) { invalidateGesture(); retired = true; }
+        if (emptyGesture.current && emptyGesture.current.epoch !== epoch.current) emptyGesture.current = null;
         if (inFlight.current && inFlight.current.epoch !== epoch.current) { inFlight.current = null; retired = true; }
         if (retired) updateMessage('项目会话或操作状态已变化，请重新拖入。');
     }, [project.active, project.busy, project.closePending, project.recovery]);
@@ -105,7 +131,7 @@ export function useNativeDrop(project: ProjectLifecycleUI, media: MediaUI) {
         if (!isTauri()) return;
         let disposed = false, unlisten: (() => void) | undefined;
         void getCurrentWebview().onDragDropEvent(event => handler.current(event.payload)).then(stop => { if (disposed) stop(); else unlisten = stop; }).catch(() => { if (!disposed) updateMessage('无法启用文件拖入，请使用导入按钮。'); });
-        return () => { disposed = true; epoch.current++; if (gesture.current) gesture.current.cancelled = true; gesture.current = null; inFlight.current = null; unlisten?.(); };
+        return () => { disposed = true; epoch.current++; if (gesture.current) gesture.current.cancelled = true; gesture.current = null; emptyGesture.current = null; inFlight.current = null; unlisten?.(); };
     }, []);
     return { target, message };
 }

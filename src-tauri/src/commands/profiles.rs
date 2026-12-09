@@ -268,7 +268,7 @@ pub async fn perform(
             )?);
             if let Some(project) = next.as_ref() {
                 let status = runtime::status_for_runtime(Some(project), target_runtime, false)?;
-                let opened = info_with_status(project, &status);
+                let opened = info_with_status(project, &status, &state.6);
                 result.transition = Some(Transition { opened, status });
             }
             check_cancel(&permit.cancel)?;

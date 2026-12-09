@@ -5,7 +5,7 @@ import { parseDropPreflight, type DropPreflight } from '../../bridge/dragDrop';
 import type { AppError } from '../../bridge/types';
 import type { ActiveProject } from '../project/useProjectLifecycle';
 import { MediaImportController, type ImportItem } from './imports';
-import { ImportPlanStore } from './importPlans';
+import { builtinPlans, ImportPlanStore } from './importPlans';
 import { splitPatterns } from './importRules';
 export type SourceState = 'idle' | 'choosing' | 'scanning' | 'preview' | 'importing' | 'paused' | 'finished' | 'cancelled' | 'failed';
 export interface DroppedLayoutReview { projectId: string; runtimeNonce: string; targetFolderId: string | null; layoutRevision: number }
@@ -40,6 +40,7 @@ export class SourceImportController {
   private layoutEpoch = 0;
   private scanEpoch = 0;
   private dropWorkflow = false;
+  private quickZip = false;
   private staleDropPlacement = false;
   private dropLayoutConflict = false;
   private constrainedLayout: SourceScanOptions | null = null;
@@ -172,6 +173,7 @@ export class SourceImportController {
     this.workflow++;
     this.layoutEpoch++;
     this.dropWorkflow = !!layout;
+    this.quickZip = false;
     this.staleDropPlacement = false;
     this.config = { kind, paths: [...paths], rules: structuredClone(this.plans.last.rules), organization: {...structuredClone(this.plans.last.organization),targetFolderId} };
     this.presetId='';
@@ -188,6 +190,29 @@ export class SourceImportController {
     this.scanLayout = null;
     this.notify();
     return true;
+  }
+
+  beginQuickZip(path: string): boolean {
+    if (!this.beginWithLayout('zip', null, null, undefined, [path])) return false;
+    const plan = builtinPlans.find(preset => preset.id === 'generic-flat')!;
+    this.config = { kind: 'zip', paths: [path], rules: structuredClone(plan.rules),
+      organization: { ...structuredClone(plan.organization), targetFolderId: null } };
+    this.syncForm();
+    this.quickZip = true;
+    this.open = false;
+    void this.scanWith();
+    return true;
+  }
+
+  private startQuickImport() {
+    if (!this.quickZip || !this.acknowledged || this.state !== 'preview') return;
+    if (this.counts.candidates > 0) {
+      void this.importAll();
+      return;
+    }
+    this.state = 'failed';
+    this.error = { code: 'InvalidInput', message: 'ZIP 中没有可导入的音频', retryable: true };
+    void this.release().then(() => { this.unreserve(); this.notify(); });
   }
   /** Bind every scan in this workflow to the frozen or explicitly reviewed layout. */
   beginDropped(value: DropPreflight, returnFocus?: HTMLElement | null): boolean {
@@ -280,6 +305,7 @@ export class SourceImportController {
   }
   async scan() {
     if (this.droppedLayoutConflict) return;
+    this.quickZip = false;
     return this.scanWith(this.constrainedLayout ?? undefined);
   }
   private async scanWith(options?: SourceScanOptions) {
@@ -310,7 +336,7 @@ export class SourceImportController {
       this.scanLayout = options ?? null;
       this.scanEpoch = epoch;
       this.state = 'scanning';
-      this.plans.remember(this.config);
+      if (!this.quickZip) this.plans.remember(this.config);
       this.notify();
       if (!this.valid(g)) return;
       if (options) this.startsPending++;
@@ -327,6 +353,7 @@ export class SourceImportController {
         this.token = token;
         this.acknowledged = true;
         this.completeConstrainedScan();
+        this.startQuickImport();
         this.notify();
       }
       finally {
@@ -432,7 +459,8 @@ export class SourceImportController {
       this.counts = event.counts;
       if (event.type === 'result') {
         this.state = 'preview';
-        void this.loadPage(0);
+        if (this.quickZip) this.startQuickImport();
+        else void this.loadPage(0);
       }
     }
     this.notify();
@@ -489,7 +517,8 @@ export class SourceImportController {
         }
         // Keep native/visible pages bounded while retaining the existing 256-item batch lifecycle.
         const candidates: SourcePage['candidates'] = [];
-        const size = Math.min(256, this.counts.candidates - this.offset);
+        // Publish the first audio early so it is available while the rest imports.
+        const size = Math.min(this.quickZip && this.offset === 0 ? 1 : 256, this.counts.candidates - this.offset);
         while (candidates.length < size) {
           const page = await this.api.page(token, this.offset + candidates.length, Math.min(50, size - candidates.length));
           if (!this.valid(g) || this.state !== 'importing') return;

@@ -98,6 +98,18 @@ it('rejects missing project, busy importer and modal, and cancels on leave', asy
     const dialog = document.createElement('div'); dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-modal','true'); document.body.append(dialog); enter(); expect(hook.result.current.message).toContain('关闭当前窗口'); dialog.remove();
     enter(); send({ type: 'leave' }); drop(); expect(api.preflight).not.toHaveBeenCalled();
 });
+it('starts a temporary project on a ZIP drop even at the restore prompt', async () => {
+    const s = fixture(), openTemporaryZip = vi.fn(async () => {});
+    render(<div className="dialog-backdrop"><div className="restore-session-dialog" role="dialog" aria-modal="true" /></div>);
+    renderHook(() => useNativeDrop({ ...s.project, active: null, openTemporaryZip }, s.media));
+    await waitFor(() => expect(api.listen).toHaveBeenCalled());
+    const zip = { position: { x: 20, y: 20 }, paths: ['D:/sample.ZIP'] };
+    send({ type: 'enter', ...zip }); send({ type: 'leave' }); send({ type: 'drop', ...zip });
+    expect(openTemporaryZip).not.toHaveBeenCalled();
+    send({ type: 'enter', ...zip }); send({ type: 'drop', ...zip });
+    expect(openTemporaryZip).toHaveBeenCalledExactlyOnceWith('D:/sample.ZIP');
+    expect(api.capture).not.toHaveBeenCalled();
+});
 it('reports native source validation and readonly errors without starting an importer', async () => {
     const s=fixture(); api.preflight.mockRejectedValueOnce({message:'项目分享包请使用「导入分享文件…」入口'});
     const hook=renderHook(()=>useNativeDrop(s.project,s.media));await waitFor(()=>expect(api.listen).toHaveBeenCalled());

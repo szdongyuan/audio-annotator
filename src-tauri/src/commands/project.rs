@@ -16,6 +16,8 @@ pub struct OpenProject {
     recovery: Option<LoadReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     collaboration: Option<super::collaboration::runtime::Context>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    temporary: Option<bool>,
 }
 pub(crate) fn info(p: &LocalProject) -> OpenProject {
     OpenProject {
@@ -24,6 +26,7 @@ pub(crate) fn info(p: &LocalProject) -> OpenProject {
         persisted_revision: p.persisted_revision(),
         recovery: p.recovery().cloned(),
         collaboration: None,
+        temporary: None,
     }
 }
 pub(crate) fn info_shared(
@@ -33,15 +36,26 @@ pub(crate) fn info_shared(
     let mut opened = info(p);
     if p.is_shared() {
         let status = super::collaboration::runtime::status(Some(p), service)?;
-        opened = info_with_status(p, &status);
+        opened = info_with_status(p, &status, service);
     }
     Ok(opened)
 }
 pub(crate) fn info_with_status(
     p: &LocalProject,
     status: &super::collaboration::runtime::Status,
+    service: &super::collaboration::runtime::Service,
 ) -> OpenProject {
     let mut opened = info(p);
+    if let Ok(home) = service.local().and_then(|local| {
+        local
+            .join(super::collaboration::defaults::TEMPORARY_PROJECTS_DIR)
+            .canonicalize()
+            .map_err(|_| AppError::invalid("Temporary project directory unavailable"))
+    }) {
+        if p.root().parent() == Some(home.as_path()) {
+            opened.temporary = Some(true);
+        }
+    }
     opened.collaboration = Some(super::collaboration::runtime::Context {
         project_flavor: status.project_flavor.clone(),
         identity_mode: status.identity_mode.clone(),
@@ -65,6 +79,13 @@ pub async fn create_project(
     name: String,
 ) -> Result<OpenProject> {
     super::collaboration::defaults::create(&state, path, name).await
+}
+#[tauri::command]
+pub async fn create_temporary_zip_project(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<OpenProject> {
+    super::collaboration::defaults::create_temporary_zip(&state, path).await
 }
 #[tauri::command]
 pub async fn open_project(state: State<'_, AppState>, path: String) -> Result<OpenProject> {

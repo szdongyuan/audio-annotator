@@ -67,6 +67,7 @@ pub fn run() {
             commands::collaboration::collaboration_preferences,
             commands::collaboration::collaboration_load_shared,
             commands::project::create_project,
+            commands::project::create_temporary_zip_project,
             commands::project::open_project,
             commands::collaboration::defaults::open_project_view_only,
             commands::collaboration::catalog::collaboration_adopt_catalog,

@@ -15,7 +15,7 @@ import { PreferenceDraft } from '../collaboration/controller';
 import type { ProfileResponse } from '../../bridge/profiles';
 import { matchingSessionUI, SessionStore, type ProjectSession, type SessionUI } from './session';
 
-export interface ActiveProject { store: ProjectStore; queue: CommandQueue; lifecycle: ProjectLifecycle; path: string; readonly restoredUI?: SessionUI; readonly collaboration?: SharedContext; readonly commands?: RuntimeCommands; readonly preferences?: PreferenceDraft }
+export interface ActiveProject { store: ProjectStore; queue: CommandQueue; lifecycle: ProjectLifecycle; path: string; readonly restoredUI?: SessionUI; readonly collaboration?: SharedContext; readonly commands?: RuntimeCommands; readonly preferences?: PreferenceDraft; readonly temporary?: boolean; readonly initialZip?: { path: string; pending: boolean } }
 const noopSubscribe = () => () => {};
 const zero = () => 0;
 
@@ -41,7 +41,7 @@ export function useProjectLifecycle(api: LocalProjectCommands = localProjects, c
   const continuation = useRef<(() => Promise<void>) | null>(null);
   useSyncExternalStore(active?.lifecycle.subscribe ?? noopSubscribe, active?.lifecycle.getVersion ?? zero);
 
-  const adopt = useCallback((opened: OpenedProject) => {
+  const adopt = useCallback((opened: OpenedProject, initialZip?: string) => {
     if (!mounted.current) return;
     current.current?.lifecycle.dispose();
     current.current = null;
@@ -59,7 +59,8 @@ export function useProjectLifecycle(api: LocalProjectCommands = localProjects, c
         try{return await admitted(owner,()=>base.applyChange(id,revision,change),()=>current.current===owner&&mounted.current);}finally{resume?.();}
       }});
       const lifecycle = new ProjectLifecycle(store, queue, runtime?.projects ?? api);
-      owner = { store, queue, lifecycle, path: opened.path, ...(opened.collaboration ? { collaboration: Object.freeze(opened.collaboration), commands: runtime } : {}) };
+      owner = { store, queue, lifecycle, path: opened.path, ...(opened.collaboration ? { collaboration: Object.freeze(opened.collaboration), commands: runtime } : {}),
+        ...(opened.temporary ? { temporary: true } : {}), ...(opened.temporary && initialZip ? { initialZip: { path: initialZip, pending: true } } : {}) };
       const restoredUI = restoring.current && matchingSessionUI(restoring.current, opened);
       if (restoredUI) Object.assign(owner, { restoredUI });
       if (opened.collaboration) Object.assign(owner, { preferences: new PreferenceDraft(owner) });
@@ -106,10 +107,15 @@ export function useProjectLifecycle(api: LocalProjectCommands = localProjects, c
     const path = await api.choose(kind==='viewOnly'?'open':kind);
     if (path) await openChosenPath(path, kind);
   });
-  const save = () => operation(async () => { await current.current?.lifecycle.save(); });
+  const openTemporaryZip = (path: string) => operation(async () => {
+    if (current.current || pendingRecovery.current) return;
+    const opened = await retryAdmission(() => (api.createTemporaryZip ?? localProjects.createTemporaryZip)(path), { valid: () => mounted.current });
+    adopt(opened, path);
+  });
   const saveAs = () => operation(async () => {
     const project = current.current;
     if (!project) return;
+    if (project.initialZip?.pending) throw { code: 'InvalidInput', message: '请先完成或取消 ZIP 导入', retryable: true } satisfies AppError;
     const path = await api.choose('saveAs');
     if (!path) return;
     const op={id:crypto.randomUUID(),cancelled:false};copyOperation.current=op;
@@ -126,7 +132,15 @@ export function useProjectLifecycle(api: LocalProjectCommands = localProjects, c
     if(copyError)throw copyError;
     if (continuation.current) await finishCurrent(continuation.current);
   });
-  const close = () => operation(() => finishCurrent(async () => { session.forget(); setRestorePrompt(null); }));
+  const save = () => current.current?.temporary ? saveAs() : operation(async () => { await current.current?.lifecycle.save(); });
+  const close = () => operation(() => {
+    const temporary = current.current?.temporary;
+    return finishCurrent(async () => {
+      if (temporary) session.flush();
+      else session.forget();
+      setRestorePrompt(null);
+    });
+  });
   /** Exchange keeps the current native session alive until the replacement is fully published. */
   const performExchange = async (action: (expected: ExpectedProject | null) => Promise<OpenedProject | null>, options: { exportOnly?: boolean; signal?: AbortSignal; onPhase?: (phase:string)=>void } = {}) => {
     if (occupied.current || pendingRecovery.current) throw { code: 'InvalidInput', message: '请先完成当前项目操作', retryable: true } satisfies AppError;
@@ -231,7 +245,7 @@ export function useProjectLifecycle(api: LocalProjectCommands = localProjects, c
     active, recovery, busy, editingDisabled: active?.store.editingDisabled ?? true,
     error: error ?? active?.lifecycle.error ?? null, closePending,
     copyProgress,cancelCopy:()=>{const op=copyOperation.current;if(op){op.cancelled=true;void collaborationClient.cancel(op.id).catch(e=>setError(normalizeError(e)));}},
-    open, openPath, save, saveAs, close, performExchange, performCollaboration, performIdentity,
+    open, openPath, openTemporaryZip, save, saveAs, close, performExchange, performCollaboration, performIdentity,
     restorePrompt,
     restoreLast: () => restorePrompt ? openPath(restorePrompt.path, restorePrompt.readOnly ? 'viewOnly' : 'open', restorePrompt) : Promise.resolve(),
     startEmpty: () => { setRestorePrompt(null); setError(null); },

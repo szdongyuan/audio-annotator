@@ -161,6 +161,36 @@ function dropOwner(s:ReturnType<typeof setup>) {
  const target={folderId:'33333333-3333-4333-8333-333333333333',layoutRevision:7};
  return {kind:'folder' as const,session:{projectId:fixture.projectId,runtimeNonce:nonce,shared:true},paths:['D:/folder'],target};
 }
+it('starts ZIP import after the scan is acknowledged and publishes the first audio separately', async () => {
+ const s = setup(3);
+ let acknowledge!: (token: typeof s.token) => void;
+ vi.mocked(s.api.start).mockImplementationOnce(async (_id, _config, receive) => {
+  receive({ type: 'result', token: s.token, counts: s.counts });
+  return new Promise(resolve => { acknowledge = resolve; });
+ });
+ expect(s.c.beginQuickZip('D:/a.zip')).toBe(true);
+ await waitFor(() => expect(acknowledge).toBeTypeOf('function'));
+ expect(s.c.open).toBe(false);
+ expect(s.api.batch).not.toHaveBeenCalled();
+ acknowledge(s.token);
+ await waitFor(() => expect(s.api.batch).toHaveBeenCalledOnce());
+ expect(vi.mocked(s.api.batch).mock.calls[0][1]).toEqual([0]);
+ s.finish(1);
+ await waitFor(() => expect(s.api.batch).toHaveBeenCalledTimes(2));
+ expect(vi.mocked(s.api.batch).mock.calls[1][1]).toEqual([1, 2]);
+ s.finish(2);
+ await waitFor(() => expect(s.c.state).toBe('finished'));
+});
+
+it('releases a quick ZIP scan with no supported audio', async () => {
+ const s = setup(0);
+ expect(s.c.beginQuickZip('D:/empty.zip')).toBe(true);
+ await waitFor(() => expect(s.c.error?.message).toBe('ZIP 中没有可导入的音频'));
+ await waitFor(() => expect(s.imports.occupied).toBe(false));
+ expect(s.c.state).toBe('failed');
+ expect(s.api.batch).not.toHaveBeenCalled();
+});
+
 it('keeps the frozen revision for later dropped-source rescans',async()=>{
  const s=setup(1),drop=dropOwner(s),rules=structuredClone(s.c.plans.last.rules);
  expect(s.c.beginDropped(drop)).toBe(true);expect(s.c.open).toBe(true);expect(s.imports.occupied).toBe(true);
