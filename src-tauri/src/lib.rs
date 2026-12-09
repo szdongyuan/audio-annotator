@@ -67,6 +67,7 @@ pub fn run() {
             commands::collaboration::collaboration_preferences,
             commands::collaboration::collaboration_load_shared,
             commands::project::create_project,
+            commands::project::create_temporary_zip_project,
             commands::project::open_project,
             commands::collaboration::defaults::open_project_view_only,
             commands::collaboration::catalog::collaboration_adopt_catalog,
@@ -88,6 +89,8 @@ pub fn run() {
             commands::exchange::import_exchange,
             commands::exchange::cancel_exchange,
             commands::media::import_media,
+            commands::drag_drop::capture_drop_session,
+            commands::drag_drop::preflight_drop,
             commands::organization::organization_get,
             commands::recycle::recycle_get,
             commands::recycle::recycle_apply,
@@ -148,6 +151,7 @@ pub fn run() {
             commands::playback::playback_configure,
             commands::playback::playback_control,
             commands::playback::playback_status,
+            commands::playback::playback_progress_sample,
             commands::playback::playback_monitor_gain,
         ])
         .run(context)

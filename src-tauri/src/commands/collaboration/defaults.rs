@@ -15,7 +15,7 @@ use annotator_core::{
 };
 use std::{
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{atomic::AtomicBool, Arc},
 };
 
@@ -506,7 +506,22 @@ pub async fn save_as_controlled(
     .await
     .map_err(|_| runtime::unavailable())?
 }
+pub(crate) const TEMPORARY_PROJECTS_DIR: &str = "temporary-projects";
+
+enum NewProject {
+    Directory { path: String, name: String },
+    TemporaryZip { path: String },
+}
+
 pub async fn create(state: &AppState, path: String, name: String) -> Result<OpenProject> {
+    create_from(state, NewProject::Directory { path, name }).await
+}
+
+pub(crate) async fn create_temporary_zip(state: &AppState, path: String) -> Result<OpenProject> {
+    create_from(state, NewProject::TemporaryZip { path }).await
+}
+
+async fn create_from(state: &AppState, request: NewProject) -> Result<OpenProject> {
     let permit = state.6.begin(uuid::Uuid::new_v4().to_string())?;
     let state = state.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -523,10 +538,31 @@ pub async fn create(state: &AppState, path: String, name: String) -> Result<Open
                 .nonce
                 .clone()
         };
+        let local = state.6.local()?;
+        let mut temporary = Owned::new();
+        let (path, name) = match request {
+            NewProject::Directory { path, name } => (PathBuf::from(path), name),
+            NewProject::TemporaryZip { path } => {
+                let name = crate::commands::drag_drop::temporary_zip_name(&path)?;
+                atomic::safe_existing(&local)?;
+                let home = local.join(TEMPORARY_PROJECTS_DIR);
+                match fs::create_dir(&home) {
+                    Ok(()) => (),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
+                    Err(error) => {
+                        return Err(AppError::invalid(format!("无法创建临时项目目录：{error}")))
+                    }
+                }
+                atomic::safe_existing(&home)?;
+                let target = home.join(uuid::Uuid::new_v4().to_string());
+                temporary.dir(&target)?;
+                (target, name)
+            }
+        };
         let prepared = empty(
-            Path::new(&path),
+            &path,
             &name,
-            &state.6.local()?,
+            &local,
             &state.6.selected_profile()?,
             &permit.cancel,
         )?;
@@ -550,6 +586,7 @@ pub async fn create(state: &AppState, path: String, name: String) -> Result<Open
         state.6.install(Some(repo))?;
         let opened = info_shared(&project, &state.6)?;
         *current = Some(project);
+        temporary.keep();
         Ok(opened)
     })
     .await

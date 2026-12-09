@@ -67,12 +67,12 @@ it('forwards a boolean preserveEnd request and rejects invalid boundary values',
  expect(invoked).not.toHaveBeenCalled();
 });
 
-it('validates and normalizes progress events and returns the original unlisten function',async()=>{
+it('validates and normalizes full progress events and stops delivery on unlisten',async()=>{
  const api=createPlaybackClient();
  const callback=vi.fn();
  const unlisten=vi.fn();
  listened.mockResolvedValue(unlisten);
- await expect(api.listen(callback)).resolves.toBe(unlisten);
+ const stop=await api.listen(callback);
  expect(listened).toHaveBeenCalledWith('playback-progress',expect.any(Function));
  const progress=listened.mock.lastCall![1];
  for(const {payload,expected} of statusSamples) {
@@ -81,6 +81,40 @@ it('validates and normalizes progress events and returns the original unlisten f
  }
  for(const payload of invalidStatuses) progress({payload});
  expect(callback).toHaveBeenCalledTimes(statusSamples.length);
+ stop();
+ progress({payload:legacyStatus});
+ expect(unlisten).toHaveBeenCalledOnce();
+ expect(callback).toHaveBeenCalledTimes(statusSamples.length);
+});
+
+it('shares one in-flight progress sample and discards it after a newer terminal event or unlisten',async()=>{
+ const api=createPlaybackClient(), left=vi.fn(), right=vi.fn();
+ const unlisten=vi.fn();
+ listened.mockResolvedValue(unlisten);
+ const stopLeft=await api.listen(left), leftEvent=listened.mock.lastCall![1];
+ const stopRight=await api.listen(right), rightEvent=listened.mock.lastCall![1];
+ const signal={payload:null};
+ const playing={...legacyStatus,state:'playing',positionSeconds:0.2};
+ invoked.mockClear();
+ let resolve!: (value:unknown)=>void;
+ invoked.mockReturnValueOnce(new Promise(value=>{resolve=value;}));
+ leftEvent(signal);rightEvent(signal);leftEvent(signal);rightEvent(signal);
+ expect(invoked).toHaveBeenCalledExactlyOnceWith('playback_progress_sample');
+ resolve(playing);
+ await vi.waitFor(()=>{
+  expect(left).toHaveBeenCalledExactlyOnceWith({...playing,rate:'normal'});
+  expect(right).toHaveBeenCalledExactlyOnceWith({...playing,rate:'normal'});
+ });
+ invoked.mockReturnValueOnce(new Promise(value=>{resolve=value;}));
+ leftEvent(signal);rightEvent(signal);
+ stopRight();
+ const ended={...playing,state:'ended',positionSeconds:0.4};
+ leftEvent({payload:ended});
+ resolve(playing);
+ await new Promise(value=>setTimeout(value,0));
+ expect(left.mock.calls).toEqual([[{...playing,rate:'normal'}],[{...ended,rate:'normal'}]]);
+ expect(right).toHaveBeenCalledOnce();
+ stopLeft();
 });
 
 it('binds strict realtime monitor request and response to captured runtime',async()=>{

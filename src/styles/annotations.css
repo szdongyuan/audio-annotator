@@ -6,6 +6,19 @@
 .annotation-rect.is-temporary { border-style: dashed; }
 .annotation-label { display: block; position: absolute; top: 1px; left: 2px; padding: 0 3px; max-width: calc(100% - 4px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; line-height: 14px; background: #15111bd9; color: #fff0db; pointer-events: none; }
 .annotation-rect.is-preview { border-style: dashed; pointer-events: none; }
+.template-anchor { position: absolute; top: 0; height: 100%; border-left: 1px dashed #fff0cf; }
+.annotation-mode-control { position: relative; white-space: nowrap; }
+.annotation-mode-popup { position: absolute; z-index: 30; inset: calc(100% + 5px) auto auto 0; min-width: 270px; background: #222127; border: 1px solid #51434d; border-radius: 6px; box-shadow: 0 8px 28px #0009; padding: 8px; font-size: 11px; }
+.annotation-mode-popup .segmented-control { display: flex; }
+.annotation-mode-popup .segment { flex: 1; justify-content: center; }
+.selection-template-form { display: grid; gap: 8px; margin-top: 10px; }
+.template-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.selection-template-form label { display: grid; gap: 4px; color: var(--text-secondary); }
+.selection-template-form input, .selection-template-form select { width: 100%; min-width: 0; background: #19171d; color: #ded5e2; border: 1px solid #51434f; border-radius: 4px; font: inherit; padding: 5px 6px; }
+.template-preset-row, .template-save-row { display: flex; gap: 6px; align-items: end; }
+.template-preset-row label, .template-save-row input { flex: 1; min-width: 0; }
+.template-save-row .button { flex-shrink: 0; }
+.template-error { color: #ffb4a6; }
 .region-handle { position: absolute; width: 7px; height: 7px; background: #fff2d6; border: 1px solid #49341f; transform: translate(-50%, -50%); }
 .handle-nw { left: 0; top: 0; cursor: nwse-resize; }.handle-n { left: 50%; top: 0; cursor: ns-resize; }.handle-ne { left: 100%; top: 0; cursor: nesw-resize; }.handle-e { left: 100%; top: 50%; cursor: ew-resize; }.handle-se { left: 100%; top: 100%; cursor: nwse-resize; }.handle-s { left: 50%; top: 100%; cursor: ns-resize; }.handle-sw { left: 0; top: 100%; cursor: nesw-resize; }.handle-w { left: 0; top: 50%; cursor: ew-resize; }
 .annotation-failure { padding: 8px 14px; font-size: 11px; line-height: 1.5; color: #efb8a2; background: #392a29; }.annotation-failure > div { display: flex; gap: 8px; margin-top: 6px; }.annotation-failure .button { padding: 4px 8px; font-size: 10px; }
