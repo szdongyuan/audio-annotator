@@ -348,6 +348,129 @@ fn removal_recycled_subtree_preserves_all_files_and_restores_to_surviving_parent
     }
 }
 #[test]
+fn batch_folder_removal_recycles_audio_and_checks_both_heads_before_publication() {
+    use recycle::{FolderRemoval, RecycleOperation};
+    let (root, repo, actor, removed, parent) = removal_fixture(true);
+    let extra = id();
+    let head = repo
+        .apply_organization(
+            &actor,
+            repo.organization().revision,
+            OrganizationOperation::CreateFolder {
+                id: extra.clone(),
+                name: "empty".into(),
+                parent_id: None,
+            },
+        )
+        .unwrap();
+    let leaf = head
+        .folders
+        .iter()
+        .find(|f| f.name == "leaf")
+        .unwrap()
+        .id
+        .clone();
+    let plan = FolderRemoval {
+        expected_revision: head.revision,
+        folder_ids: vec![removed, leaf, extra],
+    };
+    let cancel = AtomicBool::new(false);
+    let operation = RecycleOperation {
+        operation_id: id(),
+        trash: true,
+        media_ids: head.media.iter().map(|m| m.media_id.clone()).collect(),
+    };
+    let apply = |revision, folders, op| {
+        repo.apply_recycle_with_folders_controlled(
+            &actor,
+            revision,
+            op,
+            Some(folders),
+            &cancel,
+            || Ok(()),
+        )
+    };
+    let mut partial = operation.clone();
+    partial.media_ids.pop();
+    assert!(apply(0, plan.clone(), partial).is_err());
+    assert!(apply(1, plan.clone(), operation.clone()).is_err());
+    let stale = FolderRemoval {
+        expected_revision: head.revision - 1,
+        ..plan.clone()
+    };
+    assert!(apply(0, stale, operation.clone()).is_err());
+    assert_eq!(repo.read_organization().unwrap(), head);
+    assert_eq!(repo.read_recycle().unwrap().revision, 0);
+    let (trash, updated) = apply(0, plan.clone(), operation.clone()).unwrap();
+    let updated = updated.unwrap();
+    assert_eq!(updated.folders.len(), 1);
+    assert_eq!(updated.revision, head.revision + 1);
+    assert_eq!(updated.layout_revision, head.layout_revision + 1);
+    assert_eq!(trash.trashed.len(), 2);
+    assert!(updated.media.iter().all(|m| m.folder_id == parent));
+    let restored = RecycleOperation {
+        operation_id: id(),
+        trash: false,
+        ..operation.clone()
+    };
+    repo.apply_recycle_controlled(&actor, trash.revision, restored, &cancel, || Ok(()))
+        .unwrap();
+    let (replayed, layout) = apply(0, plan, operation).unwrap();
+    assert!(replayed.trashed.is_empty());
+    assert_eq!(layout.unwrap(), updated);
+    assert_eq!(repo.read_organization().unwrap(), updated);
+    assert_eq!(repo.reload_catalog().unwrap().manifest().media.len(), 2);
+    drop((repo, actor));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn batch_folder_retry_completes_only_the_interrupted_directory_write() {
+    use recycle::{FolderRemoval, RecycleOperation};
+    use std::os::windows::fs::OpenOptionsExt;
+    let (root, repo, actor, removed, _) = removal_fixture(false);
+    let head = repo.read_organization().unwrap();
+    let op = RecycleOperation {
+        operation_id: id(),
+        media_ids: head.media.iter().map(|m| m.media_id.clone()).collect(),
+        trash: true,
+    };
+    let apply = || {
+        repo.apply_recycle_with_folders_controlled(
+            &actor,
+            0,
+            op.clone(),
+            Some(FolderRemoval {
+                expected_revision: head.revision,
+                folder_ids: vec![removed.clone()],
+            }),
+            &AtomicBool::new(false),
+            || Ok(()),
+        )
+    };
+    let blocker = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1 | 2)
+        .open(root.join("organization.json"))
+        .unwrap();
+    let error = apply().unwrap_err();
+    assert!(error.retryable && error.message.contains("文件夹删除未完成"));
+    assert_eq!(repo.read_organization().unwrap(), head);
+    let recycled = repo.read_recycle().unwrap();
+    assert_eq!(recycled.trashed.len(), 2);
+    let files = removal_files(&root);
+    drop(blocker);
+    let (retried, layout) = apply().unwrap();
+    assert_eq!(retried.revision, recycled.revision);
+    assert_eq!(retried.trashed.len(), 2);
+    assert!(layout.unwrap().folders.is_empty());
+    assert_eq!(removal_files(&root), files);
+    drop((repo, actor));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn removal_rechecks_live_restored_unknown_and_unavailable_memberships_without_writing() {
     use recycle::RecycleOperation;
     let cancel = AtomicBool::new(false);

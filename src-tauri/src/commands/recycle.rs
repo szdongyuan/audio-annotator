@@ -3,7 +3,8 @@ use super::collaboration::runtime;
 use crate::state::AppState;
 use annotator_core::{
     collaboration::{
-        recycle::{Recycle, RecycleOperation},
+        organization::Organization,
+        recycle::{FolderRemoval, Recycle, RecycleOperation},
         CollaborationRepository,
     },
     error::{AppError, Result},
@@ -24,6 +25,8 @@ pub struct Snapshot {
     pub runtime_nonce: String,
     pub project_id: String,
     pub recycle: Recycle,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub organization: Option<Organization>,
 }
 fn bound<'a>(
     state: &'a AppState,
@@ -60,6 +63,7 @@ pub(crate) async fn get(state: &AppState, binding: Binding) -> Result<Snapshot> 
             runtime_nonce: binding.runtime_nonce,
             project_id: binding.project_id,
             recycle,
+            organization: None,
         })
     })
     .await
@@ -70,6 +74,7 @@ pub(crate) async fn apply(
     binding: Binding,
     expected_revision: u64,
     operation: RecycleOperation,
+    folders: Option<FolderRemoval>,
 ) -> Result<Snapshot> {
     let permit = state.6.begin(uuid::Uuid::new_v4().to_string())?;
     let state = state.clone();
@@ -89,10 +94,11 @@ pub(crate) async fn apply(
                 .ok_or_else(|| AppError::invalid("Recycle editing requires a writable author"))?;
             (repo, actor)
         };
-        let recycle = repo.apply_recycle_controlled(
+        let (recycle, organization) = repo.apply_recycle_with_folders_controlled(
             &actor,
             expected_revision,
             operation,
+            folders,
             &permit.cancel,
             || {
                 #[cfg(test)]
@@ -128,6 +134,7 @@ pub(crate) async fn apply(
             runtime_nonce: binding.runtime_nonce,
             project_id: binding.project_id,
             recycle,
+            organization,
         })
     })
     .await
@@ -143,6 +150,7 @@ pub async fn recycle_apply(
     binding: Binding,
     expected_revision: u64,
     operation: RecycleOperation,
+    folders: Option<FolderRemoval>,
 ) -> Result<Snapshot> {
-    apply(&state, binding, expected_revision, operation).await
+    apply(&state, binding, expected_revision, operation, folders).await
 }

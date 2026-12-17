@@ -4,6 +4,7 @@ import type { Recycle, RecycleCommands, RecycleOperation, RecycleSnapshot } from
 import type { ActiveProject } from '../project/useProjectLifecycle';
 import { admitted, suspendRefresh } from '../collaboration/admission';
 import { PurgeController } from './purge';
+import type { OrganizationController } from './organization';
 export interface RecycleDraft {
     expectedRevision: number;
     operation: RecycleOperation;
@@ -129,20 +130,27 @@ export class RecycleController {
             } finally { resume?.(); }
         }) as RecycleSnapshot;
     }
-    async submit(draft: RecycleDraft) { if (this.disposed || !this.writable || !this.snapshot || this.pending)
+    async submit(draft: RecycleDraft, organization?: OrganizationController) {
+        if (draft.operation.folders && (!organization?.writable || organization.pending || organization.runtimeNonce !== this.runtimeNonce || organization.projectId !== this.projectId)) return false;
+        if (this.disposed || !this.writable || !this.snapshot || this.pending || this.purge.pending)
         return false; this.pending = true; this.mutationEpoch++; this.mutationError = null; this.error = null; this.notify(); try {
         const value = await this.apply(draft);
         if (this.disposed)
             return false;
         this.generation++;
         this.install(value);
+        if (draft.operation.folders && value.organization) organization?.acceptFolderRemoval({
+            projectId: value.projectId, runtimeNonce: value.runtimeNonce, organization: value.organization,
+        });
         return true;
     }
     catch (e) {
         if (this.disposed)
             return false;
         this.error = this.mutationError = normalizeError(e);
-        if (this.error.code === 'RevisionConflict') {
+        if (draft.operation.folders) {
+            await Promise.all([this.refresh(true, true), organization?.refresh(true)]);
+        } else if (this.error.code === 'RevisionConflict') {
             const conflict = this.error;
             await this.refresh(true, true);
             if (this.snapshot)

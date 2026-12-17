@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MediaList } from './MediaList';
 import { OrganizationController } from './organization';
 import { RecycleController } from './recycle';
-import { parseRecycleSnapshot, type RecycleSnapshot, type Recycle } from '../../bridge/recycle';
+import { parseRecycleOperation, parseRecycleSnapshot, type RecycleSnapshot, type Recycle } from '../../bridge/recycle';
 import fixture from '../../../tests/fixtures/document-v3.json';
 const nonce='11111111-1111-4111-8111-111111111111';
 const media=[0,1,2].map(i=>({...fixture.media[0],id:`00000000-0000-4000-8000-00000000000${i+1}`,displayName:`audio-${i}.wav`}));
@@ -15,6 +15,127 @@ function setup() {
   const props={recycle,media,annotations:[],statuses:[],selectedId:media[0].id,disabled:false,onSelect:vi.fn(),onImport:vi.fn(),onRelink:vi.fn(),onHideBatch:vi.fn(async()=>{})};
   const view=render(<MediaList {...props}/>);return {props,api,recycle,view};
 }
+function folderFixture() {
+  const s = setup();
+  const organization = new OrganizationController(fixture.projectId, nonce, true, {get:vi.fn(),apply:vi.fn()});
+  const branch = crypto.randomUUID(), leaf = crypto.randomUUID(), empty = crypto.randomUUID();
+  const head = {
+    kind: 'audio-annotator-organization' as const, formatVersion: 1 as const, projectId: fixture.projectId,
+    revision: 3, layoutRevision: 2,
+    folders: [{ id: branch, parentId: null, name: 'A' }, { id: leaf, parentId: branch, name: 'B' }, { id: empty, parentId: null, name: 'Empty' }],
+    media: media.map((item, i) => ({ mediaId: item.id, originalFilename: item.displayName, folderId: i < 2 ? leaf : null })),
+  };
+  organization.snapshot = head;
+  s.view.rerender(<MediaList {...s.props} organization={organization}/>);
+  fireEvent.click(screen.getByLabelText('多选音频'));
+  return { ...s, organization, head, branch, leaf, empty };
+}
+
+it('deletes an explicitly selected empty folder using Delete without recycling any audio', async () => {
+  const s = folderFixture();
+  const checkbox = screen.getByLabelText('选择文件夹 · Empty');
+  fireEvent.click(checkbox);
+  expect(checkbox).toBeChecked();
+  fireEvent.keyDown(checkbox, { key: 'Delete' });
+  expect(screen.getByRole('dialog', { name: '删除文件夹' })).toBeVisible();
+  expect(s.api.apply).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '取消' }));
+  expect(checkbox).toBeChecked();
+  fireEvent.click(screen.getByRole('button', { name: '删除文件夹' }));
+  const response: RecycleSnapshot = {
+    ...await s.api.get(),
+    organization: { ...s.head, revision: 4, layoutRevision: 3, folders: s.head.folders.slice(0, 2) },
+  };
+  s.api.apply.mockResolvedValueOnce(response);
+  fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
+  await waitFor(() => expect(screen.queryByTitle('Empty')).toBeNull());
+  expect(s.api.apply).toHaveBeenCalledExactlyOnceWith(fixture.projectId, 0, {
+    operationId: expect.any(String), trash: true, mediaIds: [], folders: { expectedRevision: 3, folderIds: [s.empty] },
+  });
+  expect(screen.getByTitle('A')).toBeVisible();
+});
+
+it('confirms nested folders and individual audio together, retaining the same operation after a failed write', async () => {
+  const s = folderFixture();
+  fireEvent.click(screen.getByLabelText('选择文件夹 · A'));
+  fireEvent.click(screen.getByLabelText('选择文件夹 · Empty'));
+  fireEvent.click(screen.getByLabelText('选择音频 · audio-2.wav'));
+  fireEvent.contextMenu(screen.getByTitle('A'));
+  fireEvent.click(screen.getByRole('menuitem', { name: '删除选中项…' }));
+  expect(screen.getByText(/将删除 3 个文件夹/)).toBeVisible();
+  expect(screen.getByText('A/B')).toBeVisible();
+  const response: RecycleSnapshot = {
+    ...await s.api.get(),
+    recycle: { ...s.recycle.snapshot!, revision: 1, trashed: media.map(item => ({mediaId:item.id,deletedBy:nonce})) },
+    organization: { ...s.head, revision: 4, layoutRevision: 3, folders: [], media:s.head.media.map(m=>({...m,folderId:null})) },
+  };
+  s.api.apply.mockRejectedValueOnce({code:'SaveFailed',message:'写入失败',retryable:true}).mockResolvedValueOnce(response);
+  fireEvent.click(screen.getAllByRole('button', { name: '移入回收站' }).at(-1)!);
+  await screen.findByText(/写入失败/);
+  fireEvent.click(screen.getByRole('button', { name: '核对并重试' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(s.api.apply.mock.calls[0]).toEqual(s.api.apply.mock.calls[1]);
+  expect(s.api.apply).toHaveBeenCalledWith(fixture.projectId, 0, {
+    operationId: expect.any(String), trash:true, mediaIds:media.map(m=>m.id),
+    folders:{expectedRevision:3,folderIds:[s.branch,s.leaf,s.empty]},
+  });
+  expect(s.organization.snapshot?.folders).toEqual([]);
+  expect(s.recycle.snapshot?.trashed).toHaveLength(3);
+});
+
+it.each(['partial', 'filter', 'hidden', 'files'])('keeps the directory for %s selection', async kind => {
+  const s = folderFixture();
+  if (kind === 'hidden') s.view.rerender(<MediaList {...s.props} organization={s.organization} hiddenMediaIds={[media[1].id]}/>);
+  if (kind === 'filter') fireEvent.change(screen.getByLabelText('搜索音频'), {target:{value:'audio-0'}});
+  if (kind !== 'filter') {
+    fireEvent.click(screen.getByLabelText('展开文件夹 · A'));
+    fireEvent.click(screen.getByLabelText('展开文件夹 · B'));
+  }
+  if (kind === 'files') {
+    for (const m of media.slice(0, 2)) fireEvent.click(screen.getByLabelText('选择音频 · ' + m.displayName));
+  } else {
+    fireEvent.click(screen.getByLabelText('选择文件夹 · A'));
+    if (kind === 'partial') fireEvent.click(screen.getByLabelText('选择音频 · audio-1.wav'));
+  }
+  fireEvent.click(screen.getByRole('button', {name:'移入回收站'}));
+  expect(screen.queryByText(/将删除 .* 个文件夹/)).toBeNull();
+  fireEvent.click(screen.getAllByRole('button', {name:'移入回收站'}).at(-1)!);
+  await waitFor(() => expect(s.api.apply).toHaveBeenCalledExactlyOnceWith(fixture.projectId,0,{
+    operationId:expect.any(String),trash:true,mediaIds:media.slice(0,kind==='files'?2:1).map(m=>m.id),
+  }));
+});
+
+it('can select a matching empty folder by name, and drops the selection on a remote change', () => {
+  const s = folderFixture();
+  fireEvent.change(screen.getByLabelText('搜索音频'), {target:{value:'empty'}});
+  const box = screen.getByLabelText('选择文件夹 · Empty');
+  fireEvent.click(box);
+  expect(box).toBeChecked();
+  s.recycle.snapshot = {...s.recycle.snapshot!, revision: 1};
+  s.view.rerender(<MediaList {...s.props} organization={s.organization}/>);
+  expect(screen.getByLabelText('选择文件夹 · Empty')).not.toBeChecked();
+  expect(screen.getByRole('button',{name:'移入回收站'})).toBeDisabled();
+});
+
+it('only selects contents of the current folder on Ctrl+A', () => {
+  folderFixture();
+  fireEvent.click(screen.getByTitle('A'));
+  const box = screen.getByLabelText('选择文件夹 · A');
+  fireEvent.keyDown(box, {ctrlKey:true,key:'a'});
+  expect(box).toBePartiallyChecked();
+  expect(screen.getByLabelText('选择文件夹 · B')).toBeChecked();
+  fireEvent.click(screen.getByRole('button',{name:'移入回收站'}));
+  expect(screen.getByText(/将删除 1 个文件夹/)).toBeVisible();
+  expect(screen.getByText('A/B')).toBeVisible();
+});
+
+it('accepts folder-only trash but rejects empty, duplicate and restore folder operations', () => {
+  const request = { operationId:nonce, mediaIds:[], trash:true, folders:{expectedRevision:0,folderIds:[nonce]} };
+  expect(parseRecycleOperation(request)).toEqual(request);
+  expect(() => parseRecycleOperation({...request,trash:false})).toThrow();
+  expect(() => parseRecycleOperation({...request,folders:{expectedRevision:0,folderIds:[]}})).toThrow();
+  expect(() => parseRecycleOperation({...request,folders:{expectedRevision:0,folderIds:[nonce,nonce]}})).toThrow();
+});
 it('search limits Ctrl+A, scope changes clear selection and hide commits one batch with undo',async()=>{
   const {props}=setup();fireEvent.click(screen.getByLabelText('多选音频'));
   fireEvent.click(screen.getByLabelText('全选筛选结果'));expect(screen.getByText('已选 3')).toBeVisible();

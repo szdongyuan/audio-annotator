@@ -99,6 +99,67 @@ impl Organization {
     pub fn apply(&self, operation: OrganizationOperation) -> Result<Self> {
         self.apply_with_recycled(operation, || Ok(HashSet::new()))
     }
+    // Both callers supply a validated organization head.
+    pub(crate) fn remove_folders(
+        mut self,
+        ids: &[String],
+        recycled: impl FnOnce() -> Result<HashSet<String>>,
+    ) -> Result<Self> {
+        limit(!ids.is_empty() && ids.len() <= MAX_FOLDERS)?;
+        let parents: HashMap<_, _> = self
+            .folders
+            .iter()
+            .map(|folder| (folder.id.as_str(), folder.parent_id.as_deref()))
+            .collect();
+        let mut selected = HashSet::new();
+        for id in ids {
+            require(parents.contains_key(id.as_str()), "Unknown folder")?;
+            require(selected.insert(id.as_str()), "Duplicate folder ID")?;
+        }
+        // Each path has at most 16 levels. The highest selected ancestor
+        // decides where a recycled file will reappear when restored.
+        let mut destinations = HashMap::new();
+        for id in parents.keys().copied() {
+            let mut current = Some(id);
+            while let Some(ancestor) = current {
+                current = parents[ancestor];
+                if selected.contains(ancestor) {
+                    destinations.insert(id.to_owned(), current.map(str::to_owned));
+                }
+            }
+        }
+        let mut affected = Vec::new();
+        for member in &mut self.media {
+            if let Some(parent) = member
+                .folder_id
+                .as_deref()
+                .and_then(|id| destinations.get(id))
+            {
+                affected.push(member.media_id.as_str());
+                member.folder_id.clone_from(parent);
+            }
+        }
+        if !affected.is_empty() {
+            let recycled = recycled()?;
+            let blocked = affected
+                .into_iter()
+                .filter(|id| !recycled.contains(*id))
+                .count();
+            require(
+                blocked == 0,
+                &format!("目录及子目录仍关联 {blocked} 个未进入共享回收站的音频（包括隐藏或未加载的音频）"),
+            )?;
+        }
+        self.folders
+            .retain(|folder| !destinations.contains_key(folder.id.as_str()));
+        self.finish_edit()
+    }
+    fn finish_edit(mut self) -> Result<Self> {
+        self.revision += 1;
+        self.layout_revision += 1;
+        self.validate()?;
+        Ok(self)
+    }
     /// The repository supplies recycle authority from its under-lock read when publishing.
     pub(super) fn apply_with_recycled(
         &self,
@@ -132,60 +193,7 @@ impl Organization {
                     .parent_id = parent_id
             }
             OrganizationOperation::RemoveFolder { id } => {
-                let parent = next
-                    .folders
-                    .iter()
-                    .find(|f| f.id == id)
-                    .ok_or_else(|| AppError::invalid("Unknown folder"))?
-                    .parent_id
-                    .clone();
-                let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
-                for folder in &self.folders {
-                    if let Some(parent) = folder.parent_id.as_deref() {
-                        children.entry(parent).or_default().push(&folder.id);
-                    }
-                }
-                // validate() bounds this traversal to 10,000 folders and 16 levels.
-                let mut subtree = HashSet::new();
-                let mut pending = vec![id.as_str()];
-                while let Some(folder) = pending.pop() {
-                    subtree.insert(folder);
-                    if let Some(descendants) = children.get(folder) {
-                        pending.extend(descendants);
-                    }
-                }
-                // Empty subtrees need no recycle authority, including when that file is unavailable.
-                let recycled = if next
-                    .media
-                    .iter()
-                    .any(|m| m.folder_id.as_deref().is_some_and(|f| subtree.contains(f)))
-                {
-                    recycled()?
-                } else {
-                    HashSet::new()
-                };
-                let blocked = next
-                    .media
-                    .iter()
-                    .filter(|m| {
-                        m.folder_id.as_deref().is_some_and(|f| subtree.contains(f))
-                            && !recycled.contains(&m.media_id)
-                    })
-                    .count();
-                require(
-                    blocked == 0,
-                    &format!("目录及子目录仍关联 {blocked} 个未进入共享回收站的音频（包括隐藏或未加载的音频）"),
-                )?;
-                for membership in &mut next.media {
-                    if membership
-                        .folder_id
-                        .as_deref()
-                        .is_some_and(|f| subtree.contains(f))
-                    {
-                        membership.folder_id = parent.clone();
-                    }
-                }
-                next.folders.retain(|f| !subtree.contains(f.id.as_str()));
+                return next.remove_folders(&[id], recycled)
             }
             OrganizationOperation::MoveMedia {
                 media_id,
@@ -227,10 +235,7 @@ impl Organization {
                 }
             }
         }
-        next.revision += 1;
-        next.layout_revision += 1;
-        next.validate()?;
-        Ok(next)
+        next.finish_edit()
     }
     pub(crate) fn add_media(&self, id: &str, plan: &NativePlacementPlan) -> Result<Self> {
         require(

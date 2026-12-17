@@ -143,6 +143,13 @@ export class OrganizationController {
     }
     beginEdit(operation: OrganizationOperation): OrganizationDraft { this.mutationError = null; this.error = null; return { expectedRevision: this.snapshot?.revision ?? 0, operation }; }
     clearMutationFeedback() { this.mutationError = null; this.error = null; this.notify(); }
+    acceptFolderRemoval(value: OrganizationSnapshot) {
+        if (this.disposed || value.projectId !== this.projectId || value.runtimeNonce !== this.runtimeNonce) return;
+        this.mutationEpoch++;
+        this.generation++;
+        this.install(value);
+        this.notify();
+    }
     private async apply(draft: OrganizationDraft): Promise<OrganizationSnapshot> {
         const expectedRevision=draft.expectedRevision, operation=structuredClone(draft.operation);
         const action=()=>this.api.apply(this.projectId,expectedRevision,operation), owner=this.owner;
