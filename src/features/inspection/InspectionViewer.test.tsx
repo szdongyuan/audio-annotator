@@ -162,6 +162,18 @@ it('both entry scopes inherit global settings rather than saved main views and p
  expect(inspectionClient.open).toHaveBeenLastCalledWith(p.binding,p.value.media.id,expect.objectContaining({hopSize:256}),expect.any(String));
  expect(JSON.parse(screen.getByTestId('spectrum').textContent!).view).toMatchObject({spectrumKind:'mel',gainDb:8,frequencyMix:0,palette:'ocean'});
  expect(screen.getByLabelText('查看监听增益')).toHaveValue(20);
+ fireEvent.click(screen.getByLabelText('分析与显示设置'));
+ const range = screen.getByLabelText('查看频谱上限');
+ fireEvent.change(range,{target:{value:'-16'}});
+ expect(JSON.parse(screen.getByTestId('spectrum').textContent!).view).toMatchObject({gainDb:16,dynamicRangeDb:92});
+ fireEvent.keyDown(range,{key:'Escape'});
+ expect(JSON.parse(screen.getByTestId('spectrum').textContent!).view).toMatchObject({gainDb:8,dynamicRangeDb:100});
+ fireEvent.click(screen.getByLabelText('分析与显示设置'));
+ fireEvent.change(screen.getByLabelText('查看频谱上限'),{target:{value:'-16'}});
+ fireEvent.click(screen.getByText('应用到本次查看'));
+ fireEvent.click(screen.getByLabelText('分析与显示设置'));
+ expect(JSON.parse(screen.getByTestId('spectrum').textContent!).view).toMatchObject({gainDb:16,dynamicRangeDb:92});
+ expect(local.value).toEqual(prefs);
  fireEvent.change(screen.getByLabelText('查看频谱类型'),{target:{value:'stft'}});
  fireEvent.change(screen.getByLabelText('查看监听增益'),{target:{value:'-6'}});
  fireEvent.click(screen.getByRole('button',{name:'播放音频'}));

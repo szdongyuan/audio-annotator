@@ -228,6 +228,11 @@
 
 .file-pane { position: relative; }
 .file-pane .analysis-popover { right: 8px; top: 56px; width: min(340px, calc(100% - 16px)); max-height: calc(100% - 64px); }
+/* Keep the edited spectrum visible even when its pane is only 300px wide. */
+.file-stack.horizontal .file-pane .analysis-popover {
+  position: fixed; z-index: 100; top: 124px; right: 12px; width: 316px; max-height: calc(100vh - 140px);
+}
+.file-stack.horizontal .file-pane[data-pane="compare"] .analysis-popover { right: auto; left: 12px; }
 /* Keep recovery controls visible while detailed file results scroll. */
 .direct-import-progress { display: flex; flex-direction: column; overflow: hidden; }
 .direct-import-progress > div { flex-shrink: 0; }

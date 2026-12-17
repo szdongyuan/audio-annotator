@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react';
 import type { AnalysisSettings, MediaView } from '../../bridge/types';
 import { analysisError, defaultSettings } from '../spectrogram/workspace';
+import { RangePreviewScope } from '../spectrogram/RangePreview';
 
 export type DisplayPreferences = Pick<MediaView, 'spectrumKind' | 'frequencyMix' | 'gainDb' | 'dynamicRangeDb' | 'palette'>;
 export type GlobalPlayback = { monitorGainDb: number; volume: number; looping: boolean; source: 'original' | 'processed' };
@@ -78,7 +79,7 @@ const LocalSettingsContext = createContext<LocalSettingsStore | null>(null);
 export function LocalSettingsProvider({ children, store }: { children: ReactNode; store?: LocalSettingsStore }) {
   const owned = useMemo(() => store ?? new LocalSettingsStore(window.localStorage), [store]);
   useEffect(() => { const sync = (e: StorageEvent) => { if (e.key === localSettingsKey || e.key === null) owned.reload(); }; window.addEventListener('storage',sync); return () => window.removeEventListener('storage',sync); }, [owned]);
-  return <LocalSettingsContext.Provider value={owned}>{children}</LocalSettingsContext.Provider>;
+  return <LocalSettingsContext.Provider value={owned}><RangePreviewScope>{children}</RangePreviewScope></LocalSettingsContext.Provider>;
 }
 const noop = () => () => {}, zero = () => 0;
 export function useLocalSettings() { const store = useContext(LocalSettingsContext); useSyncExternalStore(store?.subscribe ?? noop,store?.getVersion ?? zero); return store; }

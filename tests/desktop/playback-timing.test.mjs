@@ -131,8 +131,8 @@ try{
  // Repainting must yield while the same native stream keeps consuming.
  await h.selectMedia('timing-six-channel.wav');await h.label('播放 · 空格');const repaintStarted=await waitState('playing');
  await h.evaluate('window.__playbackTiming.phase="repaint-playing"');
- await h.label('timing-six-channel.wav 分析设置');await setValue('input[aria-label="显示增益"]',12);await wait(450);
- await setValue('input[aria-label="显示增益"]',0);await wait(900);await h.click('.analysis-popover header button');await wait(300);
+ await h.label('timing-six-channel.wav 分析设置');await setValue('input[aria-label="频谱上限"]',-12);await wait(450);
+ await setValue('input[aria-label="频谱上限"]',0);await wait(900);await h.click('.analysis-popover header button');await wait(300);
  const repaintStatus=await playback(h);await h.evaluate('window.__playbackTiming.phase="control"');
  const repaint=summarize(await h.evaluate('return window.__playbackTiming'),'repaint-playing');report.trials.push(repaint);
  check('live display repaint preserves native audio generation and zero underruns',repaintStatus.generation===repaintStarted.generation&&repaintStatus.state==='playing'&&repaintStatus.underrunFrames===0,repaintStatus);

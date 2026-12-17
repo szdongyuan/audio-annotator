@@ -12,6 +12,8 @@ import { SelectionContext } from '../selection/useSelection';
 import { SpectrogramCanvas } from '../spectrogram/SpectrogramCanvas';
 import { AxisRulers } from '../spectrogram/AxisRulers';
 import { ColorScale } from '../spectrogram/ColorScale';
+import { RangeEditor } from '../spectrogram/RangeControl';
+import { RangePreviewScope, usePreviewView } from '../spectrogram/RangePreview';
 import { frequencyRulerWidth } from '../spectrogram/ticks';
 import { defaultSettings, defaultView, duration, analysisError } from '../spectrogram/workspace';
 import type { ActiveProject } from '../project/useProjectLifecycle';
@@ -59,6 +61,7 @@ export function InspectionViewer({ target, value, binding, playback, onJump, onC
  const [gainDraft, setGainDraft] = useState(String(gain));
  const mode = 'original' as const;
  const [maximized, setMaximized] = useState(false), [settingsOpen, setSettingsOpen] = useState(false);
+ const [rangeKey, resetRange] = useState(0);
  const [cue, setCue] = useState<number | null>(null);
  const [menu, setMenu] = useState<{ x: number; y: number; seconds: number; trigger: HTMLElement } | null>(null);
  const remember = (next: typeof preference) => { setPreference(next); setPreferenceError(saveInspectionViewPreference(next)); };
@@ -110,6 +113,7 @@ export function InspectionViewer({ target, value, binding, playback, onJump, onC
  const result = session?.result;
  const settings = () => ({ monitorGainDb: gain, volume, deviceId: latest.current.playback.options.deviceId, looping });
  const followGlobal = () => {
+  resetRange(k => k + 1);
   setView(v => ({ ...v, ...globals.display }));
   setGain(globals.playback.monitorGainDb); setGainDraft(String(globals.playback.monitorGainDb));
   setVolume(globals.playback.volume); setLooping(globals.playback.looping);
@@ -129,8 +133,9 @@ export function InspectionViewer({ target, value, binding, playback, onJump, onC
   const paused = session?.status.state === 'paused';
   play(paused ? auditionRegion.current : !!value?.annotation && cue === null, paused ? null : undefined);
  };
- return <MediaDialog className={`inspection-dialog${maximized ? ' is-maximized' : ''}`} title="音频查看（只读）" onClose={onClose} resolveReturnFocus={previous => previous?.isConnected ? previous : document.querySelector<HTMLElement>('.inspector-tabs [aria-selected=true]')}>
+ return <RangePreviewScope isolated><MediaDialog className={`inspection-dialog${maximized ? ' is-maximized' : ''}`} title="音频查看（只读）" onClose={onClose} resolveReturnFocus={previous => previous?.isConnected ? previous : document.querySelector<HTMLElement>('.inspector-tabs [aria-selected=true]')}>
   <div ref={dialog} className="inspection-viewer" onKeyDown={e => {
+   if (settingsOpen && e.key === 'Escape') { e.stopPropagation(); setSettingsOpen(false); return; }
    if (isResetViewShortcut(e)) { e.preventDefault(); resetView(); }
    if (e.key === ' ' && !e.ctrlKey && !e.altKey && !(e.target instanceof Element && e.target.closest('input,select,textarea,button,summary'))) { e.preventDefault(); toggle(); }
   }}>
@@ -151,7 +156,7 @@ export function InspectionViewer({ target, value, binding, playback, onJump, onC
     <button className="button inspection-follow-global" disabled={session?.analyzing} title="恢复本机全局的播放、显示与分析参数；仅改变本次查看" onClick={followGlobal}>恢复全局设置</button>
     <label>线性 / 对数<input aria-label="查看线性对数混合" type="range" min="0" max="1" step=".01" disabled={view.spectrumKind === 'mel'} value={view.frequencyMix} onChange={e => setView(v => ({ ...v, frequencyMix: +e.target.value }))}/></label>
     <label>色表<select aria-label="查看色表" value={view.palette} onChange={e => setView(v => ({ ...v, palette: e.target.value }))}>{['ember', 'ocean', 'gray'].map(p => <option key={p}>{p}</option>)}</select></label>
-    {([['gainDb', '显示增益', -60, 60], ['dynamicRangeDb', '动态范围', 20, 160]] as const).map(([key, label, min, max]) => <label key={key}>{label}<input aria-label={`查看${label}`} type="range" min={min} max={max} value={view[key]} onChange={e => setView(v => ({ ...v, [key]: +e.target.value }))}/></label>)}
+    {settingsOpen && <RangeEditor key={rangeKey} inspection view={view} onSave={patch => setView(v => ({ ...v, ...patch }))}/>}
    </div></details></div></>}
    {result && binding && session && !session.analyzing && <InspectionSpectrum result={result} binding={binding} view={view} onView={patch => setView(v => ({ ...v, ...patch }))} channel={channel} session={session} looping={looping} analysisSource={mode} region={value?.annotation?.region} cue={cue} onCue={setCue} onMenu={(seconds, x, y, trigger) => { setCue(seconds); setMenu({ seconds, x, y, trigger }); }}/>}
    {menu && <Menu anchor={menu} returnFocus={menu.trigger} onClose={() => setMenu(null)} items={[
@@ -167,7 +172,7 @@ export function InspectionViewer({ target, value, binding, playback, onJump, onC
     {session && media && <InspectionPosition session={session} limit={duration(media)} seek={seconds => void session.play(settings(), auditionRegion.current && value?.annotation ? { mode: 'selection', region: value.annotation.region, selectionSource: mode } : { mode }, seconds, session.wantsPlayback)}/>}
    </footer>
   </div>
- </MediaDialog>;
+ </MediaDialog></RangePreviewScope>;
 }
 function InspectionPosition({ session, limit, seek }: { session: InspectionSession; limit: number; seek: (seconds: number) => void }) {
  const status = usePlaybackStatus(session);
@@ -180,6 +185,7 @@ function InspectionHead({ session, view, looping }: { session: InspectionSession
 
 function InspectionSpectrum({ result, binding, view, onView, channel, session, looping, analysisSource, region, cue, onCue, onMenu }: { result: InspectionPreview; binding: InspectionBinding; view: MediaView; onView: (v: Partial<MediaView>) => void; channel: number; session: InspectionSession; looping: boolean; analysisSource: 'original' | 'processed'; region?: Region; cue: number | null; onCue: (seconds: number) => void; onMenu: (seconds: number, x: number, y: number, trigger: HTMLElement) => void }) {
  const down = useRef<{ x: number; y: number } | null>(null);
+ const rendered = usePreviewView(view);
  const [active, setActive] = useState<ActiveProject | null>(null);
  useEffect(() => { const owner = inspectionProject(result, binding); setActive(owner); return () => owner.lifecycle.dispose(); }, [result, binding.runtimeNonce, binding.projectId]);
  const media = result.snapshot.document.media[0], settings = result.snapshot.document.analysis[media.id] ?? defaultSettings;
@@ -187,5 +193,5 @@ function InspectionSpectrum({ result, binding, view, onView, channel, session, l
  const point = (target: EventTarget | null, x: number) => { const surface = target instanceof Element ? target.closest<HTMLElement>('.spectrogram-surface') : null; const rect = surface?.getBoundingClientRect(); return surface && rect?.width ? { surface, seconds: Math.max(0, Math.min(duration(media), view.startSeconds + (x - rect.left) / rect.width * (view.endSeconds - view.startSeconds))) } : null; };
  const c = coordinates(view, media.sampleRate / 2, 100, 100);
  const box = region && region.channelIndex === channel ? { left: c.secondsToX(region.startSeconds), right: c.secondsToX(region.endSeconds), top: c.hzToY(region.highHz), bottom: c.hzToY(region.lowHz) } : null;
- return <SelectionContext.Provider value={null}><section className="channel-pane inspection-spectrum" style={{ '--frequency-ruler-width': `${frequencyRulerWidth(view)}px` } as CSSProperties} aria-label="查看频谱视图" onContextMenu={e => { const p = point(e.target, e.clientX); if (p) { e.preventDefault(); onMenu(p.seconds, e.clientX, e.clientY, p.surface); } }} onPointerDownCapture={e => { down.current = e.button === 0 && !e.altKey ? { x: e.clientX, y: e.clientY } : null; }} onPointerUpCapture={e => { const d = down.current; down.current = null; if (d && Math.hypot(e.clientX-d.x,e.clientY-d.y) < 4) { const p = point(e.target,e.clientX); if (p) onCue(p.seconds); } }}><div className="channel-graph"><AxisRulers lifecycle={active.lifecycle} owner={active} view={view} nyquist={media.sampleRate / 2} timeLimit={duration(media)} onView={onView}/><SpectrogramCanvas active={active} media={media} settings={settings} view={view} channel={channel} status="unverified" timeLimit={duration(media)} onView={onView} analysisSource={analysisSource}>{box && box.right > 0 && box.left < 100 && box.bottom > 0 && box.top < 100 && <div className="inspection-region" aria-label="正在查看的标注框" style={{ left: `${box.left}%`, top: `${box.top}%`, width: `${box.right-box.left}%`, height: `${box.bottom-box.top}%` }}/>}{cue !== null && cue >= view.startSeconds && cue <= view.endSeconds && <span className="inspection-cue" aria-label="查看播放起点" style={{ left: `${c.secondsToX(cue)}%` }}/>}<InspectionHead session={session} view={view} looping={looping}/></SpectrogramCanvas><ColorScale view={view}/></div></section></SelectionContext.Provider>;
+ return <SelectionContext.Provider value={null}><section className="channel-pane inspection-spectrum" style={{ '--frequency-ruler-width': `${frequencyRulerWidth(view)}px` } as CSSProperties} aria-label="查看频谱视图" onContextMenu={e => { const p = point(e.target, e.clientX); if (p) { e.preventDefault(); onMenu(p.seconds, e.clientX, e.clientY, p.surface); } }} onPointerDownCapture={e => { down.current = e.button === 0 && !e.altKey ? { x: e.clientX, y: e.clientY } : null; }} onPointerUpCapture={e => { const d = down.current; down.current = null; if (d && Math.hypot(e.clientX-d.x,e.clientY-d.y) < 4) { const p = point(e.target,e.clientX); if (p) onCue(p.seconds); } }}><div className="channel-graph"><AxisRulers lifecycle={active.lifecycle} owner={active} view={view} nyquist={media.sampleRate / 2} timeLimit={duration(media)} onView={onView}/><SpectrogramCanvas active={active} media={media} settings={settings} view={rendered} channel={channel} status="unverified" timeLimit={duration(media)} onView={onView} analysisSource={analysisSource}>{box && box.right > 0 && box.left < 100 && box.bottom > 0 && box.top < 100 && <div className="inspection-region" aria-label="正在查看的标注框" style={{ left: `${box.left}%`, top: `${box.top}%`, width: `${box.right-box.left}%`, height: `${box.bottom-box.top}%` }}/>}{cue !== null && cue >= view.startSeconds && cue <= view.endSeconds && <span className="inspection-cue" aria-label="查看播放起点" style={{ left: `${c.secondsToX(cue)}%` }}/>}<InspectionHead session={session} view={view} looping={looping}/></SpectrogramCanvas><ColorScale view={rendered} inspection onSave={onView}/></div></section></SelectionContext.Provider>;
 }

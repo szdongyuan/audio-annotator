@@ -90,8 +90,10 @@ it('keeps invalid settings out of apply, exposes samples/ms and disables mel-onl
   fireEvent.change(screen.getByRole('spinbutton', { name: '步长' }), { target: { value: '1024' } });
   fireEvent.click(screen.getByRole('button', { name: '应用分析参数' }));
   expect(onApply).toHaveBeenCalledWith({ ...settings, hopSize: 1024 });
-  fireEvent.change(screen.getByRole('slider', { name: '显示增益' }), { target: { value: '12' } });
-  expect(onView).toHaveBeenCalledWith({ gainDb: 12 }); expect(onApply).toHaveBeenCalledTimes(1);
+  fireEvent.change(screen.getByRole('slider', { name: '频谱上限' }), { target: { value: '-12' } });
+  expect(onView).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('保存范围'));
+  expect(onView).toHaveBeenCalledWith({ gainDb: 12, dynamicRangeDb: 88 }); expect(onApply).toHaveBeenCalledTimes(1);
 });
 it('chooses time detail from actual backing width instead of an implicit 1024 cap', () => {
   const s = { window: 'hann' as const, windowSize: 2048, hopSize: 512, fftSize: 2048, melBands: 128 };

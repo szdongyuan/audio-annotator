@@ -73,10 +73,13 @@ try {
   await h.label(`${names[0]} 分析设置`);
   await h.input('步长', '777');
   const beforeDisplaySave = await h.snapshot(id), settingsMediaId = beforeDisplaySave.document.viewState.activeMediaId;
-  // Real range input gesture begins inside and releases beyond the popover.
-  await h.drag('.analysis-popover [aria-label="显示增益"]', [.5, .5], [2, .5]);
+  // The middle grip moves both limits. A release outside must still preview, without persisting.
+  await h.drag('.analysis-popover .db-range-track', [.6, .5], [-.15, .5]);
   assert.equal(await h.evaluate(`return !!document.querySelector('.analysis-popover')`), true);
-  const gain = await h.evaluate(`return +document.querySelector('[aria-label="显示增益"]').value`);
+  const gain = await h.evaluate(`return -document.querySelector('[aria-label="频谱上限（dB）"]').value`);
+  assert.notEqual(gain, beforeDisplaySave.document.viewState.media[settingsMediaId]?.gainDb ?? 0);
+  assert.equal((await h.snapshot(id)).document.revision, beforeDisplaySave.document.revision);
+  await h.clickText('保存范围');
   await h.driver.wait(async () => {
     const accepted = await h.snapshot(id);
     return accepted.document.revision > beforeDisplaySave.document.revision && accepted.document.viewState.media[settingsMediaId]?.gainDb === gain;
@@ -90,7 +93,7 @@ try {
   assert.equal(await h.evaluate(`return document.activeElement.getAttribute('aria-label')`), `${names[0]} 分析设置`);
   await h.label(`${names[0]} 分析设置`);
   assert.equal(await h.evaluate(`return document.querySelector('[aria-label="步长"]').value`), '512');
-  assert.equal(await h.evaluate(`return +document.querySelector('[aria-label="显示增益"]').value`), gain); check('Escape restores trigger, discards compute draft, retains immediate display');
+  assert.equal(await h.evaluate(`return -document.querySelector('[aria-label="频谱上限（dB）"]').value`), gain); check('Escape restores trigger, discards compute draft and retains the saved range');
   await h.label(`${names[1]} 分析设置`);
   assert.equal(await h.evaluate(`return document.querySelector('.analysis-popover').getAttribute('aria-label')`), `${names[1]} 分析设置`);
   await h.label(`${names[1]} 分析设置`); await h.until(`!document.querySelector('.analysis-popover')`); check('different file settings switches directly; same trigger toggles closed');

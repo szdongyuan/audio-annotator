@@ -6,6 +6,7 @@ import type { MediaUI } from '../media/useMedia';
 import type { PanePosition, WorkspaceUI } from './useWorkspace';
 import { AnalysisSettings } from './AnalysisSettings';
 import { FilePane } from './FilePane';
+import { RangePreviewScope } from './RangePreview';
 import { defaultSettings, duration } from './workspace';
 export function CompareWorkspace({ active, mediaUI, workspace, currentPane, onBack, settingsId, setSettingsId }: { active: ActiveProject; mediaUI: MediaUI; workspace: WorkspaceUI; currentPane: PanePosition; onBack: (pane: PanePosition) => void; settingsId: string | null; setSettingsId: (id: string | null) => void }) {
   const playback = usePlaybackContext();
@@ -20,7 +21,7 @@ export function CompareWorkspace({ active, mediaUI, workspace, currentPane, onBa
       const pane = index === 0 ? 'primary' : 'compare';
       return <Fragment key={media.id}>
         {index > 0 && <CompareSplitter lifecycle={active.lifecycle} layout={workspace.state.compareLayout} value={workspace.state.compareSplit} disabled={active.store.editingDisabled} onChange={workspace.split} />}
-        <FilePane
+        <RangePreviewScope><FilePane
           active={active} media={media} pane={pane} current={currentPane === pane}
           analysisSource={playback?.workspaceSource ?? 'processed'}
           settings={workspace.renderAnalysis?.(media.id) ?? doc.analysis[media.id] ?? defaultSettings}
@@ -30,7 +31,7 @@ export function CompareWorkspace({ active, mediaUI, workspace, currentPane, onBa
           onSettings={() => setSettingsId(settingsId === media.id ? null : media.id)} onRelink={() => mediaUI.setRelink(media)}
         >
           {settingsId === media.id && <AnalysisSettings media={media} settings={workspace.analysis?.(media.id) ?? doc.analysis[media.id] ?? defaultSettings} view={workspace.view(media.id)} disabled={active.store.editingDisabled} onApply={s => workspace.settings(media.id, s)} onView={patch => workspace.patch(media.id, patch)} onClose={() => setSettingsId(null)} onFollowGlobal={workspace.hasGlobalSettings ? () => workspace.followGlobal(media.id) : undefined} />}
-        </FilePane>
+        </FilePane></RangePreviewScope>
       </Fragment>;
     })}</div></div>
 
