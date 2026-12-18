@@ -31,7 +31,16 @@ export function useMedia(active: ActiveProject | null) {
     const nextSource = active && next ? new SourceImportController(active, next, active.commands?.sources ?? sourceClient) : null;
     setBinding(active && next && nextFolder && nextSource ? { owner: active, controller: next, folder: nextFolder, source: nextSource } : null);
     setStatuses([]); setSelectedId(active?.store.snapshot.document.viewState.activeMediaId ?? null); setRelink(null); setError(null);
-    return () => { nextSource?.dispose(); nextFolder?.dispose(); next?.dispose(); };
+    let disposed = false;
+    const initial = active?.initialZip;
+    let unsubscribe: (() => void) | undefined;
+    if (initial && nextSource) {
+      unsubscribe = nextSource.subscribe(() => { initial.pending = nextSource.busy; });
+      queueMicrotask(() => {
+        if (!disposed && current.current === active && !nextSource.beginQuickZip(initial.path)) initial.pending = false;
+      });
+    }
+    return () => { disposed = true; unsubscribe?.(); nextSource?.dispose(); nextFolder?.dispose(); next?.dispose(); };
   }, [active]);
   useEffect(() => {
     if (!active) return;

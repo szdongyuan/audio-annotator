@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, fireEvent, screen } from '@testing-library/react';
 import fixture from '../../../tests/fixtures/document-v3.json';
 import type { MediaDescriptor, ViewState } from '../../bridge/types';
-import { defaultView, changeView, toggleLinked, analysisError, tilePlan, analysisKey } from './workspace';
+import { defaultSettings, defaultView, changeView, toggleLinked, analysisError, tilePlan, analysisKey } from './workspace';
 import { TileCache } from './tileCache';
 import { AnalysisSettings } from './AnalysisSettings';
 const media = { ...fixture.media[0], channelCount: 6, channelNotes: Array(6).fill(''), channelCategoryIds: Array(6).fill(null), channelLayout: null } as MediaDescriptor;
@@ -63,6 +63,16 @@ describe('workspace semantics', () => {
     expect(tilePlan(short, s, { ...defaultView(short), startSeconds: 1.2, endSeconds: 2 }, 800, 0, 'hash')).toEqual([]);
     expect(analysisKey(s)).toBe(analysisKey({ ...s }));
   });
+  it('does not request an extra tile beyond a long recording ending at a tile boundary', () => {
+    const long = { ...media, sampleRate: 44100, frameCount: 3407872 };
+    const settings = defaultSettings;
+    const total = long.frameCount / settings.hopSize;
+    const endSeconds = long.frameCount / long.sampleRate;
+    const startSeconds = (total - 3) * settings.hopSize / long.sampleRate;
+    const requests = tilePlan(long, settings, { ...defaultView(long), startSeconds, endSeconds }, 800, 0, 'hash');
+    expect(requests.some(r => r.visible)).toBe(true);
+    expect(requests.every(r => r.startFrame < total && r.frameCount > 0)).toBe(true);
+  });
   it('evicts least recently used entries under one byte budget', () => {
     const cache = new TileCache<number>(10);
     cache.set('a', 1, 4); cache.set('b', 2, 4); cache.get('a'); cache.set('c', 3, 4);
@@ -80,8 +90,10 @@ it('keeps invalid settings out of apply, exposes samples/ms and disables mel-onl
   fireEvent.change(screen.getByRole('spinbutton', { name: '步长' }), { target: { value: '1024' } });
   fireEvent.click(screen.getByRole('button', { name: '应用分析参数' }));
   expect(onApply).toHaveBeenCalledWith({ ...settings, hopSize: 1024 });
-  fireEvent.change(screen.getByRole('slider', { name: '显示增益' }), { target: { value: '12' } });
-  expect(onView).toHaveBeenCalledWith({ gainDb: 12 }); expect(onApply).toHaveBeenCalledTimes(1);
+  fireEvent.change(screen.getByRole('slider', { name: '频谱上限' }), { target: { value: '-12' } });
+  expect(onView).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('保存范围'));
+  expect(onView).toHaveBeenCalledWith({ gainDb: 12, dynamicRangeDb: 88 }); expect(onApply).toHaveBeenCalledTimes(1);
 });
 it('chooses time detail from actual backing width instead of an implicit 1024 cap', () => {
   const s = { window: 'hann' as const, windowSize: 2048, hopSize: 512, fftSize: 2048, melBands: 128 };

@@ -3,7 +3,7 @@ import { annotationDisabled } from '../collaboration/capabilities';
 import { useEffect, useRef, useState, type PointerEvent, type CSSProperties } from 'react';
 import type { MediaDescriptor, MediaView, Region } from '../../bridge/types';
 import { coordinates } from '../spectrogram/coordinates';
-import { drawRegion, eventPoint, moveRegion, resizeRegion, type Handle, type Point } from './selection';
+import { eventPoint, moveRegion, resizeRegion, type Handle, type Point } from './selection';
 import { useSelectionContext } from '../selection/useSelection';
 import { exceedsThreshold, gestureKind } from '../selection/gestures';
 import { resolveSelection, sameRegion, type Selection } from '../selection/state';
@@ -14,16 +14,17 @@ import { foreignAuthors, resolveRemote, useRemoteContext, type RemoteTarget } fr
 import { RemoteAnnotations } from '../collaboration/RemoteAnnotations';
 import { visibleBorderHit } from './visibleBorder';
 import { contentVisible, ownContentVisible, ownSelectionVisible } from '../collaboration/annotationVisibility';
+import { drawSelection, templateTimeBounds, type DrawMode, type SelectionPreview } from '../selection/modeGeometry';
 type RemoteRegionTarget = Extract<RemoteTarget, { scope: 'region' }>;
-type Drag = { pointerId: number; start: Point; css: { x: number; y: number }; target: Selection | null; remote?: RemoteRegionTarget; runtime?: string; kind: 'draw' | 'move' | 'resize' | 'deactivate'; handle?: Handle; region: Region | null; box: DOMRect; view: MediaView };
+type Drag = { pointerId: number; start: Point; css: { x: number; y: number }; target: Selection | null; remote?: RemoteRegionTarget; runtime?: string; kind: 'draw' | 'move' | 'resize' | 'deactivate'; handle?: Handle; tool: DrawMode; box: DOMRect; view: MediaView };
 const handles: Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
 export function AnnotationOverlay({ media, channel, view }: { media: MediaDescriptor; channel: number; view: MediaView }) {
   const playback = usePlaybackContext();
   const collaboration = useCollaborationContext(), remote = useRemoteContext(), authors = foreignAuthors(collaboration);
-  const ui = useSelectionContext(), host = useRef<HTMLDivElement>(null), drag = useRef<Drag | null>(null), [preview, setPreview] = useState<Region | null>(null), [height, setHeight] = useState(0);
+  const ui = useSelectionContext(), host = useRef<HTMLDivElement>(null), drag = useRef<Drag | null>(null), [preview, setPreview] = useState<SelectionPreview | null>(null), [height, setHeight] = useState(0);
   useEffect(() => { const el = host.current; if (!el) return; const observer = new ResizeObserver(entries => setHeight(entries[0].contentRect.height)); observer.observe(el); return () => observer.disconnect(); }, []);
   useEffect(() => { drag.current = null; setPreview(null); }, [ui?.cancelVersion]);
-  useEffect(() => { if (drag.current) { drag.current = null; ui?.state.cancel(); setPreview(null); } }, [ui?.active, ui?.active?.collaboration?.runtimeNonce, media.id, channel, view.startSeconds, view.endSeconds, view.lowHz, view.highHz, view.frequencyMix, view.spectrumKind]);
+  useEffect(() => { if (drag.current) { drag.current = null; ui?.state.cancel(); setPreview(null); } }, [ui?.active, ui?.active?.collaboration?.runtimeNonce, media.id, media.frameCount, media.sampleRate, channel, view.startSeconds, view.endSeconds, view.lowHz, view.highHz, view.frequencyMix, view.spectrumKind]);
   useEffect(() => () => { if (drag.current) { drag.current = null; ui?.state.cancel(); } }, [ui?.state]);
   if (!ui?.active) return null;
   const doc = ui.active.store.snapshot.document, duration = media.frameCount / media.sampleRate, nyquist = media.sampleRate / 2;
@@ -49,9 +50,9 @@ export function AnnotationOverlay({ media, channel, view }: { media: MediaDescri
     result.sort((a, b) => Number(b.object?.id === current?.object?.id) - Number(a.object?.id === current?.object?.id));
     return result;
   };
-  const rectStyle = (r: Region): CSSProperties => {
+  const rectStyle = (r: Region, fullBand = false): CSSProperties => {
     const c = coordinates(view, nyquist, 100, 100);
-    return { left: `${c.secondsToX(r.startSeconds)}%`, top: `${c.hzToY(r.highHz)}%`, width: `${c.secondsToX(r.endSeconds) - c.secondsToX(r.startSeconds)}%`, height: `${c.hzToY(r.lowHz) - c.hzToY(r.highHz)}%` };
+    return { left: `${c.secondsToX(r.startSeconds)}%`, top: fullBand ? 0 : `${c.hzToY(r.highHz)}%`, width: `${c.secondsToX(r.endSeconds) - c.secondsToX(r.startSeconds)}%`, height: fullBand ? '100%' : `${c.hzToY(r.lowHz) - c.hzToY(r.highHz)}%` };
   };
   const border = (s: Selection | null, e: { clientX: number; clientY: number }) => {
     if (!s) return false;
@@ -69,22 +70,36 @@ export function AnnotationOverlay({ media, channel, view }: { media: MediaDescri
     const own = [...items].reverse().find(a => visibleBorderHit(a.region, e, box, view, nyquist));
     return own ? { region: own.region, object: { kind: 'annotation' as const, id: own.id } } : null;
   };
-  const update = (e: PointerEvent<HTMLDivElement>) => {
-    const d = drag.current; if (!d || d.pointerId !== e.pointerId || d.kind === 'deactivate') return null;
+  const update = (d: Drag, e: PointerEvent<HTMLDivElement>): SelectionPreview | null => {
+    if (d.kind === 'deactivate') return null;
     const p = point(e, d.box, d.view);
-    d.region = d.kind === 'draw' ? drawRegion(media.id, channel, d.start, p, duration, nyquist) : d.kind === 'resize' ? resizeRegion(d.target!.region, d.handle!, p, duration, nyquist) : moveRegion(d.target!.region, p.seconds - d.start.seconds, p.hz - d.start.hz, duration, nyquist);
-    return d.region;
+    if (d.kind === 'draw') return drawSelection(d.tool, media.id, channel, d.start, p, duration, nyquist);
+    const { region, constraint } = d.target!;
+    if (d.kind === 'resize') {
+      return { region: resizeRegion(region, d.handle!, p, duration, nyquist) };
+    }
+    const dt = p.seconds - d.start.seconds;
+    if (constraint === 'template') {
+      const bounds = templateTimeBounds(region.startSeconds + dt, region.endSeconds - region.startSeconds, duration);
+      return { region: { ...region, ...bounds } };
+    }
+    return { region: moveRegion(region, dt, constraint === 'full-band' ? 0 : p.hz - d.start.hz, duration, nyquist) };
   };
+  const adjustsRegion = (d: Drag, e: PointerEvent<HTMLDivElement>) =>
+    (d.kind === 'draw' && d.tool.mode !== 'free') || ((d.kind === 'move' || d.kind === 'resize') && d.target?.constraint)
+      ? Math.abs(e.clientX - d.css.x) > 4
+      : exceedsThreshold(d.css, { x: e.clientX, y: e.clientY });
   const cancel = () => { if (!drag.current) return; drag.current = null; setPreview(null); ui.state.cancel(); };
   const frame = (selection: Selection, label: string, color: string) => {
     const selected = selection.object ? current?.object?.kind === selection.object.kind && current.object.id === selection.object.id : current === selection;
-    const r = selected && drag.current?.kind !== 'draw' && preview ? preview : selection.region;
+    const r = selected && drag.current?.kind !== 'draw' && preview?.region ? preview.region : selection.region;
+    const resizeHandles = selection.constraint === 'template' ? [] : selection.constraint === 'full-band' ? ['w', 'e'] : handles;
     const c = coordinates(view, nyquist, 100, height), low = c.hzToY(r.lowHz), high = c.hzToY(r.highHz);
     return <div key={selection.object?.id ?? 'temporary'} data-annotation-id={selection.object?.kind === 'annotation' ? selection.object.id : undefined} data-temporary-selection={!selection.object || undefined}
       title={label} className={`annotation-rect ${selected ? 'is-selected' : ''} ${!selection.object ? 'is-temporary' : ''} ${!selected && !selection.object ? 'is-inactive' : ''}`}
-      style={{ ...rectStyle(r), '--region-color': color, zIndex: selected ? 2 : 1 } as CSSProperties}>
+      style={{ ...rectStyle(r, selection.constraint === 'full-band'), '--region-color': color, zIndex: selected ? 2 : 1 } as CSSProperties}>
       {low - high >= 24 && <span className="annotation-label">{label}</span>}
-      {selected && (selection.object?.kind!=='annotation'||!annotationDisabled(ui.active)) && handles.map(h => <i key={h} data-handle={h} className={`region-handle handle-${h}`} />)}
+      {selected && (selection.object?.kind!=='annotation'||!annotationDisabled(ui.active)) && resizeHandles.map(h => <i key={h} data-handle={h} className={`region-handle handle-${h}`} />)}
     </div>;
   };
   return <div ref={host} className="annotation-overlay" aria-label={`通道 ${channel + 1} 标注图层`} onPointerDown={e => {
@@ -103,31 +118,38 @@ export function AnnotationOverlay({ media, channel, view }: { media: MediaDescri
     if (!foreign && !target && (activeHit || handle)) { ui.state.reconcile(ui.active!.store.snapshot.document); return; }
     e.preventDefault(); e.stopPropagation(); e.currentTarget.closest<HTMLElement>('.spectrogram-surface')?.focus(); e.currentTarget.setPointerCapture(e.pointerId);
     ui.state.beginGesture();
-    drag.current = { pointerId: e.pointerId, start: p, css: { x: e.clientX, y: e.clientY }, target: kind === 'deactivate' ? active : target, remote: foreign, runtime: ui.active!.collaboration?.runtimeNonce, kind, handle, region: null, box: e.currentTarget.getBoundingClientRect(), view };
+    const { mode, template } = ui.annotationMode;
+    const tool: DrawMode = mode === 'template' ? { mode, template } : { mode };
+    drag.current = { pointerId: e.pointerId, start: p, css: { x: e.clientX, y: e.clientY }, target: kind === 'deactivate' ? active : target, remote: foreign, runtime: ui.active!.collaboration?.runtimeNonce, kind, handle, tool, box: e.currentTarget.getBoundingClientRect(), view };
   }} onPointerMove={e => {
-    if (!drag.current || drag.current.pointerId !== e.pointerId) return; e.stopPropagation();
-    if (drag.current.kind !== 'deactivate' && exceedsThreshold(drag.current.css, { x: e.clientX, y: e.clientY })) setPreview(update(e));
+    const d = drag.current; if (!d || d.pointerId !== e.pointerId) return; e.stopPropagation();
+    if (d.kind !== 'deactivate') setPreview(adjustsRegion(d, e) ? update(d, e) : null);
   }} onPointerUp={e => {
     const d = drag.current; if (!d || d.pointerId !== e.pointerId) return; e.stopPropagation();
-    const region = update(e), moved = exceedsThreshold(d.css, { x: e.clientX, y: e.clientY }); drag.current = null; setPreview(null);
+    const didMove = exceedsThreshold(d.css, { x: e.clientX, y: e.clientY });
+    const result = adjustsRegion(d, e) ? update(d, e) : null, region = result?.region;
+    drag.current = null; setPreview(null);
     if (e.currentTarget.hasPointerCapture?.(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
-    if (d.kind === 'deactivate') { ui.state.endGesture(); if (d.target && ui.state.getCandidate() === ui.state.follow(d.target)) { if (!moved) playback?.setCue(ui.active!, media.id, point(e).seconds); ui.state.clearCandidate(d.target); } return; }
+    if (d.kind === 'deactivate') { ui.state.endGesture(); if (d.target && ui.state.getCandidate() === ui.state.follow(d.target)) { if (!didMove) playback?.setCue(ui.active!, media.id, point(e).seconds); ui.state.clearCandidate(d.target); } return; }
     const latest = ui.active!.store.snapshot.document;
     ui.state.reconcile(latest);
     if (ui.active!.store.editingDisabled) { ui.state.cancel(); return; }
     if (d.target && !ownSelectionVisible(collaboration, ui.active, d.target)) { ui.state.cancel(); return; }
     ui.state.endGesture();
-    if (!moved && d.remote) {
+    if (!didMove && d.remote) {
       // Revalidate the accepted press, retaining the normal click jitter threshold.
       const latestRemote = remoteHit({ clientX: d.css.x, clientY: d.css.y });
       if (latestRemote?.owner === d.remote.owner && latestRemote.authorId === d.remote.authorId
         && latestRemote.annotationId === d.remote.annotationId && d.runtime === ui.active!.collaboration?.runtimeNonce) remote?.inspect(d.remote);
     }
-    else if (!moved) { ui.state.select(resolveSelection(latest, d.target)); if (!d.target) playback?.setCue(ui.active!, media.id, point(e).seconds); }
-    else if (region && d.kind === 'draw') ui.state.select(resolveSelection(latest, { region, object: null }));
+    else if (!didMove) { ui.state.select(resolveSelection(latest, d.target)); if (!d.target) playback?.setCue(ui.active!, media.id, point(e).seconds); }
+    else if (region && d.kind === 'draw') {
+      const constraint = d.tool.mode === 'free' ? {} : { constraint: d.tool.mode };
+      ui.state.select(resolveSelection(latest, { region, object: null, ...constraint }));
+    }
     else if (region && d.target && !sameRegion(region, d.target.region)) {
       if (d.target.object) void ui.actions!.move(d.target, region);
-      else ui.state.select(resolveSelection(latest, { region, object: null }));
+      else ui.state.select(resolveSelection(latest, { ...d.target, region }));
     }
   }} onPointerCancel={cancel} onLostPointerCapture={cancel} onContextMenu={e => {
     e.preventDefault(); e.stopPropagation(); if (ui.active!.store.editingDisabled || menuIsOpen()) return;
@@ -145,6 +167,8 @@ export function AnnotationOverlay({ media, channel, view }: { media: MediaDescri
     <RemoteAnnotations authors={authors} media={media} channel={channel} view={view} visible={(author, ids) => contentVisible(collaboration, ui.active, author.identity.authorId, author.layer?.payload.categories ?? [], ids)} />
     {items.map(a => frame({ region: a.region, object: { kind: 'annotation', id: a.id } }, `${ui.active!.collaboration ? `${ui.active!.collaboration.actor?.displayName ?? '访客'} · ` : ''}${labelText(doc.categories, a.categoryIds)}`, labelColor(doc.categories, a.categoryIds, '#e6a65d')))}
     {candidate && !candidate.object && frame(candidate, '选区', '#f6e8b9')}
-    {preview && drag.current?.kind === 'draw' && <div className="annotation-rect is-preview" style={rectStyle(preview)} />}
+    {preview?.region && drag.current?.kind === 'draw' && <div className="annotation-rect is-preview" style={rectStyle(preview.region, drag.current.tool.mode === 'full-band')}>
+      {preview.anchorFraction !== undefined && <i className="template-anchor" style={{ left: `${preview.anchorFraction * 100}%` }} />}
+    </div>}
   </div>;
 }

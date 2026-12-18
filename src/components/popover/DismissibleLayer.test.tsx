@@ -14,20 +14,21 @@ function Harness({ outside = vi.fn(), apply = vi.fn() }) {
     {id && <AnalysisSettings key={id} media={{ ...fixture.media[0], id, displayName: id } as MediaDescriptor} settings={defaultSettings} view={view} disabled={false} onApply={apply} onView={patch => setView(v => ({ ...v, ...patch }))} onClose={() => setId(null)} />}</>;
 }
 function pointerClick(element: HTMLElement) { fireEvent.pointerDown(element, { pointerId: 1 }); fireEvent.pointerUp(element, { pointerId: 1 }); fireEvent.click(element); }
-it('consumes the outside pointer sequence and discards unapplied compute drafts while preserving display', () => {
+it('consumes the outside pointer sequence and discards unsaved range and compute drafts', () => {
   const outside = vi.fn(), apply = vi.fn(); render(<Harness outside={outside} apply={apply} />);
   pointerClick(screen.getByText('A settings'));
   fireEvent.change(screen.getByRole('spinbutton', { name: '步长' }), { target: { value: '999' } });
-  fireEvent.change(screen.getByRole('slider', { name: '显示增益' }), { target: { value: '12' } });
+  fireEvent.change(screen.getByRole('slider', { name: '频谱上限' }), { target: { value: '-12' } });
+  expect(screen.getByLabelText('频谱上限（dB）')).toHaveValue(-12);
   pointerClick(screen.getByText('underneath'));
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument(); expect(outside).not.toHaveBeenCalled(); expect(apply).not.toHaveBeenCalled();
   pointerClick(screen.getByText('A settings'));
   expect(screen.getByRole('spinbutton', { name: '步长' })).toHaveValue(defaultSettings.hopSize);
-  expect(screen.getByRole('slider', { name: '显示增益' })).toHaveValue('12');
+  expect(screen.getByRole('slider', { name: '频谱上限' })).toHaveValue('0');
 });
 it('keeps internal pointer drags and native selects open; Escape closes and restores the trigger', () => {
   render(<Harness />); const trigger = screen.getByText('A settings'); trigger.focus(); pointerClick(trigger);
-  const slider = screen.getByRole('slider', { name: '显示增益' });
+  const slider = screen.getByRole('slider', { name: '频谱上限' });
   fireEvent.pointerDown(slider, { pointerId: 1 }); fireEvent.pointerUp(screen.getByText('underneath'), { pointerId: 1 });
   expect(screen.getByRole('dialog')).toBeInTheDocument();
   const select = screen.getByLabelText('窗函数'); pointerClick(select); fireEvent.change(select, { target: { value: 'hamming' } });
@@ -58,11 +59,12 @@ function SnapshotSettings({ authority }: { authority: Settings }) {
 it('preserves unapplied compute drafts across display changes and equal cloned authority snapshots', () => {
   const ui = render(<SnapshotSettings authority={defaultSettings} />), dialog = screen.getByRole('dialog');
   fireEvent.change(screen.getByRole('spinbutton', { name: '步长' }), { target: { value: '777' } });
-  fireEvent.change(screen.getByRole('slider', { name: '显示增益' }), { target: { value: '12' } });
+  fireEvent.change(screen.getByRole('slider', { name: '频谱上限' }), { target: { value: '-12' } });
+  fireEvent.click(screen.getByText('保存范围'));
   expect(screen.getByRole('spinbutton', { name: '步长' })).toHaveValue(777);
   ui.rerender(<SnapshotSettings authority={{ ...defaultSettings }} />);
   expect(screen.getByRole('spinbutton', { name: '步长' })).toHaveValue(777);
-  expect(screen.getByRole('slider', { name: '显示增益' })).toHaveValue('12');
+  expect(screen.getByRole('slider', { name: '频谱上限' })).toHaveValue('-12');
   expect(screen.getByRole('dialog')).toBe(dialog);
 });
 it('resets compute drafts when authoritative analysis values actually change without remounting the layer', () => {

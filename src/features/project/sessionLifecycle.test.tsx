@@ -78,6 +78,27 @@ it('application exit keeps the successful project and flushes acknowledged UI', 
   act(s.exit); await waitFor(() => expect(s.api.destroyWindow).toHaveBeenCalledOnce()); expect(readSession()?.ui.mediaOpen).toBe(false); expect(readSession()).not.toBeNull(); s.hook.unmount();
 });
 
+it('opens a dropped ZIP without a picker and chooses a destination on the first save', async () => {
+  const s = setup();
+  const temporaryPath = 'C:/app-data/temporary-projects/example';
+  s.api.createTemporaryZip = vi.fn(async () => ({ ...s.opened, path: temporaryPath, temporary: true }));
+  await act(() => s.hook.result.current.openTemporaryZip('D:/音频.zip'));
+  expect(s.api.createTemporaryZip).toHaveBeenCalledExactlyOnceWith('D:/音频.zip');
+  expect(s.api.choose).not.toHaveBeenCalled();
+  expect(s.hook.result.current.active).toMatchObject({ path: temporaryPath, temporary: true, initialZip: { path: 'D:/音频.zip', pending: true } });
+  expect(s.hook.result.current.restorePrompt).toBeNull();
+  expect(readSession()?.path).toBe(temporaryPath);
+  await act(() => s.hook.result.current.save());
+  expect(s.api.choose).not.toHaveBeenCalled();
+  s.hook.result.current.active!.initialZip!.pending = false;
+  await act(() => s.hook.result.current.save());
+  expect(s.api.choose).toHaveBeenCalledExactlyOnceWith('saveAs');
+  expect(s.api.saveAs).toHaveBeenCalledOnce();
+  expect(s.hook.result.current.active?.temporary).toBeUndefined();
+  expect(readSession()?.path).toBe(newPath);
+  s.hook.unmount();
+});
+
 it('bounds debounce during continuous acknowledged UI updates and tolerates write failures', async () => {
   const s = setup(); await act(() => s.hook.result.current.restoreLast()); vi.useFakeTimers();
   const owner = s.hook.result.current.active!;

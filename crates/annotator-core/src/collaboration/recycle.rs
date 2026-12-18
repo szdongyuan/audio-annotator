@@ -1,6 +1,7 @@
 //! Shared, reversible visibility. Catalog descriptors, audio and author layers stay intact.
 use super::{
     atomic,
+    organization::{self, Organization},
     validation::{limit, require, uuid, MAX_MEDIA},
     AuthorSession, CollaborationRepository,
 };
@@ -14,6 +15,12 @@ pub struct RecycleOperation {
     pub operation_id: String,
     pub media_ids: Vec<String>,
     pub trash: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FolderRemoval {
+    pub expected_revision: u64,
+    pub folder_ids: Vec<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -39,9 +46,18 @@ pub struct Recycle {
     pub recent_operations: Vec<Receipt>,
 }
 impl RecycleOperation {
-    fn validate(&self) -> Result<()> {
+    fn validate(&self, folders: Option<&FolderRemoval>) -> Result<()> {
         uuid(&self.operation_id)?;
-        limit(!self.media_ids.is_empty() && self.media_ids.len() <= MAX_MEDIA)?;
+        limit(self.media_ids.len() <= MAX_MEDIA)?;
+        if let Some(folders) = folders {
+            require(self.trash, "Cannot remove folders while restoring audio")?;
+            limit(
+                !folders.folder_ids.is_empty()
+                    && folders.folder_ids.len() <= organization::MAX_FOLDERS,
+            )?;
+        } else {
+            limit(!self.media_ids.is_empty())?;
+        }
         let mut seen = HashSet::new();
         for id in &self.media_ids {
             uuid(id)?;
@@ -128,12 +144,15 @@ impl Recycle {
         expected: u64,
         operation: RecycleOperation,
         known: &HashSet<&str>,
+        folders: Option<&FolderRemoval>,
     ) -> Result<Self> {
-        operation.validate()?;
-        let payload_hash = super::validation::hash(
-            &serde_json::to_vec(&operation)
-                .map_err(|_| AppError::invalid("Cannot hash recycle operation"))?,
-        );
+        operation.validate(folders)?;
+        let payload = match folders {
+            Some(removal) => serde_json::to_vec(&(&operation, removal)),
+            None => serde_json::to_vec(&operation),
+        }
+        .map_err(|_| AppError::invalid("Cannot hash recycle operation"))?;
+        let payload_hash = super::validation::hash(&payload);
         if let Some(receipt) = self
             .recent_operations
             .iter()
@@ -210,6 +229,26 @@ impl CollaborationRepository {
         cancel: &AtomicBool,
         before_commit: impl FnOnce() -> Result<Guard>,
     ) -> Result<Recycle> {
+        self.apply_recycle_with_folders_controlled(
+            session,
+            expected,
+            operation,
+            None,
+            cancel,
+            before_commit,
+        )
+        .map(|(recycle, _)| recycle)
+    }
+
+    pub fn apply_recycle_with_folders_controlled<Guard>(
+        &self,
+        session: &AuthorSession,
+        expected: u64,
+        operation: RecycleOperation,
+        folders: Option<FolderRemoval>,
+        cancel: &AtomicBool,
+        before_commit: impl FnOnce() -> Result<Guard>,
+    ) -> Result<(Recycle, Option<Organization>)> {
         crate::media::identity::check_cancel(cancel)?;
         let _lock = self.commit_guard()?;
         self.session_authority(session)?;
@@ -221,11 +260,48 @@ impl CollaborationRepository {
             .iter()
             .map(|m| m.id.as_str())
             .collect();
-        let next = head.apply(&session.identity().author_id, expected, operation, &known)?;
+        let next = head.apply(
+            &session.identity().author_id,
+            expected,
+            operation,
+            &known,
+            folders.as_ref(),
+        )?;
+        let layout = if let Some(removal) = folders {
+            let current = catalog.organization();
+            if current.revision != removal.expected_revision {
+                // A retry after a lost response must neither re-trash restored
+                // media nor remove a newly created folder with the same name.
+                let existing: HashSet<_> = current.folders.iter().map(|f| &f.id).collect();
+                if next.revision == head.revision
+                    && removal.folder_ids.iter().all(|id| !existing.contains(id))
+                {
+                    let _guard = before_commit()?;
+                    crate::media::identity::check_cancel(cancel)?;
+                    return Ok((head, Some(current.clone())));
+                }
+                return Err(AppError::new(
+                    ErrorCode::RevisionConflict,
+                    "目录已变化，请重新选择文件夹",
+                ));
+            }
+            let updated = current.clone().remove_folders(&removal.folder_ids, || {
+                Ok(next
+                    .trashed
+                    .iter()
+                    .map(|item| item.media_id.clone())
+                    .collect())
+            })?;
+            let bytes = organization::encode(&updated)?;
+            Some((updated, bytes))
+        } else {
+            None
+        };
         let bytes = serde_json::to_vec(&next)
             .map_err(|_| AppError::invalid("Cannot encode recycle file"))?;
         limit(bytes.len() <= MAX_BYTES)?;
         let _guard = before_commit()?;
+        crate::media::identity::check_cancel(cancel)?;
         if next.revision != head.revision {
             let path = self.metadata_root.join("recycle.json");
             if path.try_exists().map_err(atomic::io)? {
@@ -234,7 +310,24 @@ impl CollaborationRepository {
                 atomic::publish_new(&path, &bytes, None, Some(cancel))?;
             }
         }
-        Ok(next)
+        // Publish the recycle receipt first. A retry can finish the layout
+        // write without repeating the media operation, even across a restart.
+        if let Some((organization, bytes)) = layout {
+            atomic::replace_metadata_controlled(
+                &self.metadata_root.join("organization.json"),
+                &bytes,
+                None,
+                None,
+            )
+            .map_err(|mut error| {
+                error.message =
+                    format!("回收站已更新，文件夹删除未完成，请重试。{}", error.message);
+                error.retryable = true;
+                error
+            })?;
+            return Ok((next, Some(organization)));
+        }
+        Ok((next, None))
     }
 }
 #[cfg(test)]
@@ -253,7 +346,7 @@ mod tests {
             media_ids: media.to_vec(),
             trash: true,
         };
-        let deleted = head.apply(&id(7), 0, op.clone(), &known).unwrap();
+        let deleted = head.apply(&id(7), 0, op.clone(), &known, None).unwrap();
         assert_eq!(deleted.trashed.len(), 2);
         assert!(head
             .apply(
@@ -263,7 +356,8 @@ mod tests {
                     media_ids: vec![id(1), id(3)],
                     ..op.clone()
                 },
-                &known
+                &known,
+                None
             )
             .is_err());
         assert!(deleted
@@ -274,7 +368,8 @@ mod tests {
                     operation_id: id(11),
                     ..op.clone()
                 },
-                &known
+                &known,
+                None
             )
             .is_err());
         let restored = deleted
@@ -287,11 +382,12 @@ mod tests {
                     ..op.clone()
                 },
                 &known,
+                None,
             )
             .unwrap();
-        let retried = restored.apply(&id(7), 0, op.clone(), &known).unwrap();
+        let retried = restored.apply(&id(7), 0, op.clone(), &known, None).unwrap();
         assert!(retried.trashed.is_empty());
         assert_eq!(retried.revision, 2);
-        assert!(restored.apply(&id(8), 0, op, &known).is_err());
+        assert!(restored.apply(&id(8), 0, op, &known, None).is_err());
     }
 }

@@ -554,7 +554,16 @@ fn may_publish(c: &Control, status: &PlaybackStatus) -> bool {
 fn emit_current(app: &tauri::AppHandle, control: &Mutex<Control>, status: PlaybackStatus) {
     if let Ok(c) = control.lock() {
         if may_publish(&c, &status) {
-            let _ = app.emit("playback-progress", status);
+            if matches!(
+                status.state,
+                TransportState::Playing | TransportState::Buffering
+            ) {
+                // Keep the high-frequency script identical. WebView2 may retain
+                // evaluated scripts with different payloads for the life of the page.
+                let _ = app.emit("playback-progress", ());
+            } else {
+                let _ = app.emit("playback-progress", status);
+            }
         }
     }
 }
@@ -857,6 +866,13 @@ pub async fn playback_devices() -> Result<Vec<OutputDevice>> {
         .await
         .map_err(|_| device_error("设备枚举中断"))?
 }
+#[tauri::command]
+pub fn playback_progress_sample(state: State<'_, AppState>) -> Option<PlaybackStatus> {
+    // This exposes the same global output status as the event. Observe the
+    // latest published clock without waiting for a project lock on the UI thread.
+    state.3.control.try_lock().ok().map(|c| c.status.clone())
+}
+
 #[tauri::command]
 pub async fn playback_status(
     state: State<'_, AppState>,

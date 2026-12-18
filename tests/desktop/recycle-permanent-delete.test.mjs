@@ -115,7 +115,7 @@ try {
   await w.addCategory(a, 'test-label');
   await tag(a, ids['self-file'], '文件类别'); await tag(a, ids['self-channel'], '通道类别'); await region(a, ids['self-region'], true);
   const purgeFolder = await w.folder(a, 'purge-folder');
-  for (const name of ['self-file', 'self-channel', 'self-region']) { await selectId(a, ids[name]); await a.context(`[data-media-id="${ids[name]}"]`); await a.label('移动到文件夹…'); await a.select('移动目标文件夹', 'purge-folder'); await w.acceptFolderDialog(a); await a.input('搜索音频', ''); await a.click('.media-items>.media-folder-row>.media-folder-select'); }
+  for (const name of ['self-file', 'self-channel', 'self-region']) { await selectId(a, ids[name]); await a.context(`[data-media-id="${ids[name]}"]`); await a.label('移动到文件夹…'); await w.chooseMoveFolder(a, 'purge-folder'); await a.input('搜索音频', ''); await a.click('.media-items>.media-folder-row>.media-folder-select'); }
   await sync(a);
   const stable5 = await fs.readFile(entry), nonce5 = (await w.status(a)).runtimeNonce;
   await a.menu('打开项目'); await a.driver.wait(async () => (await w.status(a)).runtimeNonce !== nonce5, 30000);

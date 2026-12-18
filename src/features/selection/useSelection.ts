@@ -6,9 +6,11 @@ import { resolveRegion, selectionActions } from './actions';
 import type { Region } from '../../bridge/types';
 import { SelectionState, type Selection } from './state';
 import { useCategoryChoices } from '../collaboration/categoryChoices';
+import { annotationModeShortcut, useAnnotationMode } from './annotationMode';
 export type RegionMenuTarget = { seconds?: number; x: number; y: number; target: Selection | null; overlaps: Selection[]; mediaId: string; channelIndex: number };
 export function useSelection(active: ActiveProject | null, primaryId: string | null, panes?: VisiblePane[]) {
   const vocabulary = useCategoryChoices(active), vocabularyRef = useRef(vocabulary); vocabularyRef.current = vocabulary;
+  const annotationMode = useAnnotationMode(active?.store.snapshot.document.projectId, active?.collaboration?.actor?.authorId);
   const state = useMemo(() => new SelectionState(), [active]);
   useEffect(() => active?.lifecycle.registerBackgroundGuard(() => !state.getGesture()), [active, state]);
   const selection = useSyncExternalStore(state.subscribe, state.getActiveSelection);
@@ -56,14 +58,20 @@ export function useSelection(active: ActiveProject | null, primaryId: string | n
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (!active || e.defaultPrevented || active.store.editingDisabled) return;
+      const mode = annotationModeShortcut(e);
+      if (mode && !state.getGesture()) {
+        e.preventDefault();
+        annotationMode.setMode(mode);
+        return;
+      }
       const action = shortcutAction(e);
       if (action === 'cancel') { e.preventDefault(); cancel(); }
       const target = state.getActiveSelection();
       if (action === 'delete' && target && !e.repeat) { e.preventDefault(); void (target.object?.kind === 'annotation' ? actions!.remove(target) : actions!.mask(target)); }
     };
     window.addEventListener('keydown', handler); return () => window.removeEventListener('keydown', handler);
-  }, [active, state, actions]);
-  return { active, state, selection, candidate, context, gesturing, actions, categories:vocabulary.choices, cancelVersion, cancel, menu, gain,
+  }, [active, state, actions, annotationMode.setMode]);
+  return { active, state, selection, candidate, context, gesturing, actions, categories:vocabulary.choices, cancelVersion, cancel, menu, gain, annotationMode,
     openGain: (target: Selection, trigger: HTMLElement | null = null) => {
       if (!active || binding.current !== active || active.store.editingDisabled || !resolveRegion(active, target)) return;
       const followed = state.follow(target); if (!state.matches(followed)) state.select(followed);
